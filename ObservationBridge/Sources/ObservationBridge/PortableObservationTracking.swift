@@ -82,20 +82,18 @@ func trackOnce<Value: ~Copyable, Failure: Error>(
     var result: Swift.Result<Value, Failure>?
     var failedRead: FailedRead?
     let tracking = OneShotTracking()
-    do {
+    tracking.install {
         let track = try makeTrackingOperation(tracking.notify)
         try track {
             switch Swift.Result(catching: apply) {
             case .success(let value):
                 result = .success(value)
-                tracking.start(onChange)
             case .failure(let error):
                 result = .failure(error)
                 failedRead = FailedRead()
             }
         }
-    } catch {
-        tracking.fail(error)
+        return failedRead == nil ? onChange : nil
     }
 
     failedRead?.cancel()
@@ -127,8 +125,16 @@ final class OneShotTracking: Sendable {
     let failure = TrackingFailure()
     private let callback = Mutex<Handler?>(nil)
 
-    func start(_ handler: @escaping Handler) {
-        callback.withLock { $0 = handler }
+    func install(_ operation: () throws -> Handler?) {
+        // A concurrent change can arrive before the bridge returns. Publish
+        // the handler only after both the read and registration succeed.
+        callback.withLock { handler in
+            do {
+                handler = try operation()
+            } catch {
+                failure.record(error)
+            }
+        }
     }
 
     func fail(_ error: any Error) {
