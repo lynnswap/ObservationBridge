@@ -178,8 +178,7 @@ final class ObservationDelivery: Sendable {
     ) async -> ObservedValues<Value> {
         let registration = state.withLock { state -> Registration in
             let shouldSampleCurrentDelivery =
-                state.hasDelivered
-                    && (state.activeDeliveries == 0 || state.completedDeliveriesAwaitingSampling > 0)
+                state.hasDelivered && state.activeDeliveries == state.completedDeliveriesAwaitingSampling
 
             guard state.phase != .finished else {
                 return Registration(

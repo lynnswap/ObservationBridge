@@ -1191,6 +1191,28 @@ final class ObservationScopeObserveTests {
     }
 
     @Test
+    func lateSamplerWaitsForCurrentCallbackWhilePreviousSampleIsPending() async {
+        let delivery = ObservationDelivery()
+        let rendered = RenderedValue(0)
+        let first = await delivery.values { rendered.value }
+        #expect(delivery.beginDelivery())
+        let previous = delivery.endDelivery()
+
+        #expect(delivery.beginDelivery())
+        rendered.set(1)
+        let late = await delivery.values { rendered.value }
+        #expect(late.snapshot().isEmpty)
+        rendered.set(2)
+        let current = delivery.endDelivery()
+
+        first.cancel()
+        await previous.sampleAndFinish()
+        await current.sampleAndFinish()
+        #expect(late.snapshot() == [2])
+        delivery.finish()
+    }
+
+    @Test
     func samplerlessLateValuesSampleSurvivesFinishBeforeImmediateSample() async {
         let delivery = ObservationDelivery()
         let rendered = RenderedValue(0)
