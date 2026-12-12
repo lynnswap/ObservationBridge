@@ -125,7 +125,7 @@ extension PortableObservationTracking {
             case .native(let pointer, let delivery):
                 if #available(anyAppleOS 27.0, *) {
                     unsafe pointer.assumingMemoryBound(to: ObservationTracking.Event.self).pointee.cancel()
-                    delivery.finish()
+                    delivery.cancel()
                 }
             }
         }

@@ -96,14 +96,19 @@ extension PortableObservationTracking {
 }
 
 final class ObservationDelivery: Sendable {
+    private enum Phase {
+        case active
+        case cancelled
+        case finished
+    }
+
     private struct State: Sendable {
         var error: (any Error)?
-        var isActive = true
+        var phase = Phase.active
         var hasDelivered = false
         var activeDeliveries = 0
         var deliveryGeneration: UInt64 = 0
         var completedDeliveriesAwaitingSampling = 0
-        var shouldFinishAfterDeliveries = false
         var samplers: [UInt64: SamplerRegistration] = [:]
         var nextSamplerID: UInt64 = 0
     }
@@ -125,7 +130,7 @@ final class ObservationDelivery: Sendable {
     /// Whether the backing observation is still active.
     public var isActive: Bool {
         state.withLock { state in
-            state.isActive
+            state.phase == .active
         }
     }
 
@@ -143,7 +148,7 @@ final class ObservationDelivery: Sendable {
 
     func record(error: any Error) {
         state.withLock { state in
-            if state.isActive && state.error == nil { state.error = error }
+            if state.phase == .active && state.error == nil { state.error = error }
         }
     }
 
@@ -186,7 +191,7 @@ final class ObservationDelivery: Sendable {
                 state.hasDelivered
                     && (state.activeDeliveries == 0 || state.completedDeliveriesAwaitingSampling > 0)
 
-            guard state.isActive else {
+            guard state.phase != .finished else {
                 return Registration(
                     id: nil,
                     sampleImmediately: shouldSampleCurrentDelivery,
@@ -251,7 +256,7 @@ final class ObservationDelivery: Sendable {
 
     func beginDelivery() -> Bool {
         state.withLock { state in
-            guard state.isActive else {
+            guard state.phase != .finished else {
                 return false
             }
 
@@ -291,25 +296,17 @@ final class ObservationDelivery: Sendable {
         )
     }
 
-    func finish() {
-        let samplers = state.withLock { state -> [any ObservationDeliverySampler] in
-            guard state.isActive || !state.samplers.isEmpty else {
-                return []
-            }
-
-            state.isActive = false
-
-            guard state.activeDeliveries == 0 else {
-                state.shouldFinishAfterDeliveries = true
-                return []
-            }
-
-            let samplers = state.samplers.values.map(\.sampler)
-            state.samplers.removeAll(keepingCapacity: true)
-            state.shouldFinishAfterDeliveries = false
-            return samplers
+    func cancel() {
+        state.withLock { state in
+            if state.phase == .active { state.phase = .cancelled }
         }
+    }
 
+    func finish() {
+        let samplers = state.withLock { state in
+            state.phase = .finished
+            return takeSamplersIfFinished(&state)
+        }
         finish(samplers)
     }
 
@@ -362,7 +359,7 @@ final class ObservationDelivery: Sendable {
     private func finishSamplersIfInactiveAndIdle() {
         finish(
             state.withLock { state in
-                takeSamplersIfInactiveAndIdle(&state)
+                takeSamplersIfFinished(&state)
             }
         )
     }
@@ -373,14 +370,13 @@ final class ObservationDelivery: Sendable {
         }
     }
 
-    private func takeSamplersIfInactiveAndIdle(
+    private func takeSamplersIfFinished(
         _ state: inout State
     ) -> [any ObservationDeliverySampler] {
-        guard !state.isActive, state.activeDeliveries == 0, state.shouldFinishAfterDeliveries else {
+        guard state.phase == .finished, state.activeDeliveries == 0 else {
             return []
         }
 
-        state.shouldFinishAfterDeliveries = false
         let samplers = state.samplers.values.map(\.sampler)
         state.samplers.removeAll(keepingCapacity: true)
         return samplers

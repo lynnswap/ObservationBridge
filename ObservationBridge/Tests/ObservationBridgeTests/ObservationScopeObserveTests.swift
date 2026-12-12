@@ -1,3 +1,4 @@
+import Dispatch
 import Observation
 import Synchronization
 import Testing
@@ -115,7 +116,8 @@ final class ObservationScopeObserveTests {
         #expect(await passes.waitUntilValue([0]))
         model.value = 1
         token.cancel()
-        #expect(await waitUntilCondition { rendered.value == [0, 1] })
+        #expect(await passes.waitUntilValue([0, 1]))
+        #expect(await waitUntilCondition { !passes.isActive })
     }
 
     @MainActor
@@ -894,7 +896,7 @@ final class ObservationScopeObserveTests {
         var secondCursor = ObservedValuesCursor(second.values)
 
         #expect(first.delivery.isActive == false)
-        #expect(first.values.isActive == false)
+        #expect(await waitUntilCondition { !first.values.isActive })
         #expect(await secondCursor.next() == "second:initial:0")
 
         model.value = 1
@@ -927,7 +929,7 @@ final class ObservationScopeObserveTests {
         )
         var enabledCursor = ObservedValuesCursor(enabledPasses.values)
         #expect(valuePasses.delivery.isActive == false)
-        #expect(valuePasses.values.isActive == false)
+        #expect(await waitUntilCondition { !valuePasses.values.isActive })
         #expect(await enabledCursor.next() == "enabled:initial:isEnabled:false")
 
         model.isEnabled = true
@@ -996,7 +998,7 @@ final class ObservationScopeObserveTests {
         )
         var secondCursor = ObservedValuesCursor(secondPasses.values)
         #expect(firstPasses.delivery.isActive == false)
-        #expect(firstPasses.values.isActive == false)
+        #expect(await waitUntilCondition { !firstPasses.values.isActive })
         #expect(await secondCursor.next() == "second:initial:0")
 
         firstModel.value = 1
@@ -1047,8 +1049,8 @@ final class ObservationScopeObserveTests {
         observations.cancelAll()
         #expect(valueDelivery.isActive == false)
         #expect(enabledDelivery.isActive == false)
-        #expect(valuePasses.isActive == false)
-        #expect(enabledPasses.isActive == false)
+        #expect(await waitUntilCondition { !valuePasses.isActive })
+        #expect(await waitUntilCondition { !enabledPasses.isActive })
     }
 
     @Test
@@ -1074,7 +1076,7 @@ final class ObservationScopeObserveTests {
         #expect(await cursor.next() == ScopePass(kind: .initial, value: 0, isEnabled: false))
         observations.cancelAll()
         #expect(delivery.isActive == false)
-        #expect(passes.isActive == false)
+        #expect(await waitUntilCondition { !passes.isActive })
 
         model.value = 1
         #expect(passes.snapshot() == [ScopePass(kind: .initial, value: 0, isEnabled: false)])
@@ -1098,7 +1100,7 @@ final class ObservationScopeObserveTests {
         #expect(await cursor.next() == 0)
         delivery.cancel()
         #expect(delivery.isActive == false)
-        #expect(values.isActive == false)
+        #expect(await waitUntilCondition { !values.isActive })
 
         model.value = 1
         #expect(values.snapshot() == [0])
@@ -1235,14 +1237,18 @@ final class ObservationScopeObserveTests {
         let rendered = RenderedValue(PortableObservationTracking.Event.Kind.didSet)
         defer { observations.cancelAll() }
 
+        let resume = DispatchSemaphore(value: 0)
         let delivery = observations.observe(model) { event, model in
             _ = model.value
             event.cancel()
+            #expect(resume.wait(timeout: .now() + 10) == .success)
             rendered.set(event.kind)
         }
+        #expect(await waitUntilCondition { !delivery.isActive })
         let kinds = await delivery.values {
             rendered.value
         }
+        resume.signal()
         var cursor = ObservedValuesCursor(kinds)
 
         #expect(await cursor.next() == .initial)
@@ -1375,7 +1381,7 @@ final class ObservationScopeObserveTests {
             rendered.value
         }
         #expect(values.snapshot() == [ScopePass(kind: .didSet, value: 1, isEnabled: false)])
-        #expect(values.isActive == false)
+        #expect(await waitUntilCondition { !values.isActive })
     }
 
     @Test

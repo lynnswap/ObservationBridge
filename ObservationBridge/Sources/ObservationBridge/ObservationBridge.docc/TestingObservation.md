@@ -41,7 +41,8 @@ presentation state.
 
 Keep the observation token alive while recording samples. Calling
 `ObservedValues.cancel()` detaches that recorder's sampler. Cancel the token to
-stop observation delivery as well. Previously recorded values remain available
+stop observation delivery as well. Recorders finish after any pending callback
+and its sample complete. Previously recorded values remain available
 after the recorder finishes or is cancelled.
 
 `values { ... }` returns an `ObservedValues<Value>` recorder. It exposes

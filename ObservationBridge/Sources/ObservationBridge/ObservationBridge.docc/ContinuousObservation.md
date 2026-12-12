@@ -3,8 +3,9 @@
 Track observable values and choose which changes trigger your callback.
 
 Create an observation with `withPortableContinuousObservation(options:apply:)`.
-The callback inherits the caller's actor context like Swift's native
-`withContinuousObservation`. The returned `PortableObservationTracking.Token`
+Swift infers the callback's isolation as it does for the native
+`withContinuousObservation`. In a custom actor, capture the isolated actor
+when the callback needs to run on it. The returned `PortableObservationTracking.Token`
 keeps the observation alive.
 
 OS 27 and later use Swift's `withContinuousObservation` directly. Earlier

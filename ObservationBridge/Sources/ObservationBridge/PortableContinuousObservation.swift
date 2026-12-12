@@ -41,7 +41,7 @@ public func withPortableContinuousObservation(
         let delivery = callback.delivery
         return PortableObservationTracking.Token(delivery: delivery) {
             observation.cancel()
-            delivery.finish()
+            delivery.cancel()
         }
     }
 

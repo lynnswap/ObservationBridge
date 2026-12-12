@@ -38,6 +38,7 @@ final class ObservationScopeSlot: Sendable {
     func fail(_ error: any Error) {
         delivery.record(error: error)
         cancel()
+        delivery.finish()
     }
 
     func cancel() {
@@ -46,7 +47,7 @@ final class ObservationScopeSlot: Sendable {
             defer { state.continuation = nil }
             return state.continuation
         }
-        delivery.finish()
+        delivery.cancel()
         continuation?.resume(returning: false)
     }
 
