@@ -27,15 +27,17 @@ final class ObservationScopeSlot: Sendable {
         var cancelled = false
         var pending: PendingEvent?
         var continuation: CheckedContinuation<Bool, Never>?
-        var current: Registration?
-        var willSetReads: Registration?
+        // Overlapping writes can each request a will-set pass. Keep their
+        // outstanding did-set handlers until a completed write wakes the loop.
+        var registrations: [Registration] = []
 
         func contains(_ registration: Registration) -> Bool {
-            current === registration || willSetReads === registration
+            registrations.contains { $0 === registration }
         }
 
-        mutating func takeRegistrations() -> (Registration?, Registration?) {
-            (current.take(), willSetReads.take())
+        mutating func takeRegistrations() -> [Registration] {
+            defer { registrations = [] }
+            return registrations
         }
     }
 
@@ -53,8 +55,7 @@ final class ObservationScopeSlot: Sendable {
     func emitChange(kind: PortableObservationTracking.Event.Kind, keyPath: AnyKeyPath?, registration: Registration) {
         let continuation = state.withLock { state -> CheckedContinuation<Bool, Never>? in
             guard state.contains(registration) else { return nil }
-            if #available(anyAppleOS 27.0, *), kind == .deinit,
-               let latest = state.willSetReads, registration !== latest { return nil }
+            if kind != .didSet, registration !== state.registrations.last { return nil }
             // A writer can still be returning from willSet after another
             // writer has completed the registration. Preserve that final event.
             if let pending = state.pending, pending.kind != .willSet { return nil }
@@ -77,8 +78,7 @@ final class ObservationScopeSlot: Sendable {
             return (state.continuation.take(), state.takeRegistrations())
         }
         delivery.cancel()
-        retired.0?.cancel()
-        retired.1?.cancel()
+        for registration in retired { registration.cancel() }
         continuation?.resume(returning: false)
     }
 
@@ -98,7 +98,7 @@ final class ObservationScopeSlot: Sendable {
             // including when the writer finishes during this callback.
             if options.contains([.willSet, .didSet]), let pending = takeWillSet() {
                 let event = PortableObservationTracking.Event(kind: pending.kind, keyPath: pending.keyPath, slot: self)
-                try track(event, callback: callback, options: options, runtime: runtime, intermediate: true)
+                try track(event, callback: callback, options: options, runtime: runtime)
                 continue
             }
             if #available(anyAppleOS 27.0, *), delivery.isActive {
@@ -140,11 +140,10 @@ final class ObservationScopeSlot: Sendable {
                 if event.kind == .initial {
                     let (pending, cancelled, retire) = state.withLock { state in
                         let retire = state.takeRegistrations()
-                        if !state.cancelled { state.current = Registration(cancel: native.cancel) }
+                        if !state.cancelled { state.registrations = [Registration(cancel: native.cancel)] }
                         return (state.pending.take(), state.cancelled, retire)
                     }
-                    retire.0?.cancel()
-                    retire.1?.cancel()
+                    for registration in retire { registration.cancel() }
                     if cancelled { event.cancel() }
                     if let pending {
                         callback(PortableObservationTracking.Event(
@@ -179,36 +178,29 @@ final class ObservationScopeSlot: Sendable {
         let (pending, cancelled, retire) = state.withLock { state in
             (state.pending.take(), state.cancelled, state.takeRegistrations())
         }
-        retire.0?.cancel()
-        retire.1?.cancel()
+        for registration in retire { registration.cancel() }
         guard !cancelled || pending != nil else { return }
         let event = PortableObservationTracking.Event(
             kind: pending?.kind ?? .initial, keyPath: pending?.keyPath, slot: self
         )
-        try track(event, callback: callback, options: options, runtime: runtime, intermediate: false)
+        try track(event, callback: callback, options: options, runtime: runtime)
     }
 
     private func track(
         _ event: borrowing PortableObservationTracking.Event,
         callback: ObservationCallback,
         options: PortableObservationTracking.Options,
-        runtime: ObservationRuntime?,
-        intermediate: Bool
+        runtime: ObservationRuntime?
     ) throws {
         // Signalling during setup could overwrite a concurrent writer's
         // changed key path. Signal only after retiring this registration.
         let signal = runtime == nil ? nil : ObservationCancellation.unenclosed()
         let registration = Registration { signal?.cancel() }
-        let (active, previous) = state.withLock { state -> (Bool, Registration?) in
-            guard !state.cancelled else { return (false, nil) }
-            if intermediate {
-                defer { state.willSetReads = registration }
-                return (true, state.willSetReads)
-            }
-            state.current = registration
-            return (true, nil)
+        let active = state.withLock { state in
+            guard !state.cancelled else { return false }
+            state.registrations.append(registration)
+            return true
         }
-        previous?.cancel()
         guard active else {
             callback(event)
             return
@@ -216,23 +208,25 @@ final class ObservationScopeSlot: Sendable {
         let track = try runtime?.makeTrackingOperation(slot: self, registration: registration)
         try callback(event, tracking: { read in
             func register() {
+                func collect() {
+                    read()
+                    signal?.recordAccess()
+                }
                 if #available(anyAppleOS 27.0, *), options.contains(.deinit) {
-                    // Only mutation events have a tracking handle. Keep their
-                    // registration separate so it can release surviving keys.
-                    Observation.withObservationTracking(options: .deinit, read) { [weak self, weak registration] _ in
-                        if let registration {
+                    // Native tracking cancels its deinit handlers on a mutation.
+                    // Include the same private access in both registrations so
+                    // explicit cancellation also retires the native handlers.
+                    Observation.withObservationTracking(options: options.native, collect) { [weak self, weak registration] event in
+                        if event.kind == .deinit, let registration {
                             self?.emitChange(kind: .deinit, keyPath: nil, registration: registration)
                         }
                     }
                 } else {
-                    read()
+                    collect()
                 }
             }
             if let track {
-                try track {
-                    register()
-                    signal?.recordAccess()
-                }
+                try track(register)
                 // The client can cancel from inside the callback, before the
                 // registrar has installed the reads.
                 if !isCurrent(registration) { registration.cancel() }

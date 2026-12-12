@@ -481,7 +481,10 @@ final class ObservationScopeObserveTests {
             if event.kind == .initial {
                 registrar.access(model, keyPath: \CounterModel.value)
             } else {
-                _ = model.secondaryValue
+                registrar.access(model, keyPath: \CounterModel.secondaryValue)
+            }
+            if event.kind == .willSet, event.matches(\CounterModel.secondaryValue) {
+                registrar.didSet(model, keyPath: \CounterModel.secondaryValue)
             }
             rendered.set("\(event.kind):\(event.matches(\CounterModel.secondaryValue))")
         }
@@ -489,7 +492,8 @@ final class ObservationScopeObserveTests {
         #expect(await cursor.next() == "initial:false")
         registrar.willSet(model, keyPath: \CounterModel.value)
         #expect(await cursor.next() == "willSet:false")
-        model.secondaryValue = 1
+        registrar.willSet(model, keyPath: \CounterModel.secondaryValue)
+        #expect(await cursor.next() == "willSet:true")
         #expect(await cursor.next() == "didSet:true")
         registrar.didSet(model, keyPath: \CounterModel.value)
         token.cancel()
