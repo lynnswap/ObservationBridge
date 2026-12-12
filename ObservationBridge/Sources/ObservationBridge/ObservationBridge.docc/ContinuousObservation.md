@@ -107,12 +107,16 @@ deinitialization events have no triggering key path.
 
 ## Failures
 
-On earlier systems, each observation prepares the private entry points it needs
-on a worker. An empty option set requires no lookup. You can call
+On earlier systems, continuous observation prepares the private entry points
+it needs on a worker. An empty option set requires no lookup. You can call
 `try await PortableObservationTracking.prepare()` to prepare all three mutation
-combinations ahead of time. It throws on lookup failure. On OS 27 and later it
-returns immediately.
+combinations ahead of time. On OS 27 and later it returns immediately.
 
-The start call returns a token before asynchronous setup completes. If setup
-or tracking fails, the observation stops, its recorders finish, and
-`token.error` contains the first failure. Normal cancellation leaves it unset.
+If lookup fails, debug builds stop at an assertion during either explicit
+preparation or automatic setup. In release builds, `prepare()` throws the
+lookup error and automatic setup reports it through `token.error`.
+
+The start call returns a token before asynchronous setup completes. When
+setup or tracking reports an error, the observation stops, its recorders
+finish, and `token.error` contains the first failure. Normal cancellation
+leaves it unset.
