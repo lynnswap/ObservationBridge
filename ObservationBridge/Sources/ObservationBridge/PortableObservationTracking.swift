@@ -4,7 +4,9 @@ import Synchronization
 extension PortableObservationTracking {
     /// A synchronous read and the status of its one-shot observation.
     ///
-    /// Discarding this result leaves tracking active.
+    /// Discarding this result leaves tracking active. For a noncopyable value,
+    /// check ``error`` before consuming ``value``. Once consumed, the result
+    /// can no longer report later failures.
     @frozen
     public struct TrackingResult<Value: ~Copyable>: ~Copyable {
         /// The value returned by the read, even if tracking failed.
