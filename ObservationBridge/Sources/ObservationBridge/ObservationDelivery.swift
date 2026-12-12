@@ -1,75 +1,41 @@
-import Foundation
-import Observation
 import Synchronization
 
 extension PortableObservationTracking {
     /// A token that keeps a portable continuous observation alive.
     ///
-    /// Copies share the same observation. Call ``cancel()`` on any copy, or
-    /// release the last copy, to stop the observation.
-    /// Tests can attach value samplers with ``values(_:)`` to wait for state
-    /// rendered by the production callback after each delivery completes.
-    public struct Token: Sendable {
-        private final class Storage: @unchecked Sendable {
-            private let cancelOperation: @Sendable () -> Void
-            let delivery: ObservationDelivery
+    /// Store the token while you need updates. Calling ``cancel()`` consumes
+    /// it. The observation also stops when the token goes out of scope.
+    /// Tests can attach samplers with ``values(_:)`` to wait for rendered values.
+    public struct Token: ~Copyable, Sendable {
+        let delivery: ObservationDelivery
+        private let cancelOperation: @Sendable () -> Void
 
-            init(
-                delivery: ObservationDelivery,
-                cancelOperation: @escaping @Sendable () -> Void
-            ) {
-                self.delivery = delivery
-                self.cancelOperation = cancelOperation
-            }
-
-            deinit {
-                cancel()
-            }
-
-            func cancel() {
-                cancelOperation()
-            }
+        init(delivery: ObservationDelivery, cancel: @escaping @Sendable () -> Void) {
+            self.delivery = delivery
+            cancelOperation = cancel
         }
 
-        private let storage: Storage
+        deinit {
+            cancelOperation()
+        }
 
         /// The first startup or runtime tracking failure, or nil if none has occurred.
         /// A failure stops the observation. Normal cancellation does not set an error.
         public var error: (any Swift.Error)? {
-            storage.delivery.error
+            delivery.error
         }
 
         /// Whether the backing observation is still active.
         public var isActive: Bool {
-            storage.delivery.isActive
+            delivery.isActive
         }
 
-        var _isIdleAfterCompletedDeliveryForTesting: Bool {
-            storage.delivery._isIdleAfterCompletedDeliveryForTesting
-        }
-
-        init(slot: ObservationScopeSlot, delivery: ObservationDelivery) {
-            storage = Storage(delivery: delivery) {
-                slot.cancel()
-            }
-        }
-
-        #if compiler(>=6.4)
-        @available(anyAppleOS 27.0, *)
-        init(
-            nativeContinuousCancellation: NativeContinuousObservationCancellation,
-            delivery: ObservationDelivery
-        ) {
-            storage = Storage(delivery: delivery) {
-                nativeContinuousCancellation.cancel()
-                delivery.finish()
-            }
-        }
-        #endif
-
-        /// Cancels the backing observation.
-        public func cancel() {
-            storage.cancel()
+        /// Consumes this token and stops observing new changes.
+        ///
+        /// Cancelling before the initial pass begins can prevent it from running.
+        /// A pending change can still run once.
+        public consuming func cancel() {
+            _ = consume self
         }
 
         /// Samples a value after each completed observation delivery.
@@ -77,6 +43,8 @@ extension PortableObservationTracking {
         /// If the observation has already delivered at least once, this samples the
         /// current rendered state before returning, unless another callback is
         /// still running. Previously delivered values are not replayed.
+        /// Sampling runs asynchronously and can see a later render. Wait for a
+        /// sample before making the next change to check intermediate values.
         /// Keep the token alive while recording values. See <doc:TestingObservation>.
         ///
         /// - Parameter sample: The sampler, which inherits the caller's actor
@@ -86,7 +54,7 @@ extension PortableObservationTracking {
         public func values<Value: Sendable>(
             @_inheritActorContext _ sample: @escaping @isolated(any) @Sendable () -> Value
         ) async -> ObservedValues<Value> {
-            await storage.delivery.values(sample)
+            await delivery.values(sample)
         }
 
         /// Samples a value on an explicit actor after each completed observation delivery.
@@ -105,115 +73,28 @@ extension PortableObservationTracking {
             isolation actor: isolated SampleIsolation,
             _ sample: @escaping @Sendable (isolated SampleIsolation) -> Value
         ) async -> ObservedValues<Value> {
-            await storage.delivery.values(isolation: actor, sample)
+            await delivery.values(isolation: actor, sample)
         }
     }
 }
-
-#if compiler(>=6.4)
-@available(anyAppleOS 27.0, *)
-private struct NativeContinuousObservationTokenStorage: ~Copyable {
-    var token: ObservationTracking.Token
-
-    init(_ token: consuming ObservationTracking.Token) {
-        self.token = token
-    }
-}
-
-@safe
-@available(anyAppleOS 27.0, *)
-private struct NativeContinuousObservationTokenHandle {
-    private var rawPointer: UnsafeMutableRawPointer
-
-    private init(rawPointer: UnsafeMutableRawPointer) {
-        unsafe self.rawPointer = unsafe rawPointer
-    }
-
-    static func allocate(_ token: consuming ObservationTracking.Token) -> Self {
-        let pointer = UnsafeMutablePointer<NativeContinuousObservationTokenStorage>.allocate(capacity: 1)
-        unsafe pointer.initialize(to: NativeContinuousObservationTokenStorage(token))
-        return unsafe Self(rawPointer: UnsafeMutableRawPointer(pointer))
-    }
-
-    func release() {
-        let pointer = unsafe rawPointer.assumingMemoryBound(to: NativeContinuousObservationTokenStorage.self)
-        unsafe pointer.deinitialize(count: 1)
-        unsafe pointer.deallocate()
-    }
-}
-
-@available(anyAppleOS 27.0, *)
-final class NativeContinuousObservationCancellation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var tokenStorage: NativeContinuousObservationTokenHandle?
-    private var task: Task<Void, Never>?
-    private var isCancelled = false
-
-    deinit {
-        cancel()
-    }
-
-    func install(_ token: consuming ObservationTracking.Token) {
-        let tokenStorage = NativeContinuousObservationTokenHandle.allocate(token)
-
-        lock.lock()
-        if isCancelled {
-            lock.unlock()
-            tokenStorage.release()
-            return
-        }
-
-        let oldTokenStorage = self.tokenStorage
-        self.tokenStorage = tokenStorage
-        task = nil
-        lock.unlock()
-        if let oldTokenStorage {
-            oldTokenStorage.release()
-        }
-    }
-
-    func installTask(_ task: Task<Void, Never>) {
-        lock.lock()
-        if isCancelled {
-            lock.unlock()
-            task.cancel()
-            return
-        }
-
-        let taskToCancel = self.task
-        self.task = task
-        lock.unlock()
-        taskToCancel?.cancel()
-    }
-
-    func cancel() {
-        lock.lock()
-        isCancelled = true
-        let tokenStorageToRelease = tokenStorage
-        tokenStorage = nil
-        let taskToCancel = task
-        task = nil
-        lock.unlock()
-        if let tokenStorageToRelease {
-            tokenStorageToRelease.release()
-        }
-        taskToCancel?.cancel()
-    }
-}
-#endif
 
 final class ObservationDelivery: Sendable {
+    private enum Phase {
+        case active
+        case cancelled
+        case finished
+    }
+
     private struct State: Sendable {
         var error: (any Error)?
-        var isActive = true
+        var phase = Phase.active
+        weak var trackingIsolation: (any Actor)?
         var hasDelivered = false
         var activeDeliveries = 0
         var deliveryGeneration: UInt64 = 0
         var completedDeliveriesAwaitingSampling = 0
-        var shouldFinishAfterDeliveries = false
         var samplers: [UInt64: SamplerRegistration] = [:]
         var nextSamplerID: UInt64 = 0
-        weak var slot: ObservationScopeSlot?
     }
 
     private struct SamplerRegistration: Sendable {
@@ -228,12 +109,12 @@ final class ObservationDelivery: Sendable {
         let finishDeliveryAfterSample: Bool
     }
 
-    private let state = Mutex(State())
+    private let state: Mutex<State>
 
     /// Whether the backing observation is still active.
     public var isActive: Bool {
         state.withLock { state in
-            state.isActive
+            state.phase == .active
         }
     }
 
@@ -251,27 +132,16 @@ final class ObservationDelivery: Sendable {
 
     func record(error: any Error) {
         state.withLock { state in
-            if state.error == nil { state.error = error }
+            if state.phase == .active && state.error == nil { state.error = error }
         }
     }
 
-    init() {}
+    init(trackingIsolation: (any Actor)? = nil) {
+        state = Mutex(State(trackingIsolation: trackingIsolation))
+    }
 
-    /// Cancels the backing observation.
-    public func cancel() {
-        let slot = state.withLock { state in
-            guard state.isActive else {
-                return nil as ObservationScopeSlot?
-            }
-
-            return state.slot
-        }
-
-        if let slot {
-            slot.cancel()
-        } else {
-            finish()
-        }
+    private func sample(_ sampler: any ObservationDeliverySampler) async {
+        await sampler.sample(afterTrackingOn: state.withLock { $0.trackingIsolation })
     }
 
     /// Samples a value after each completed observation delivery.
@@ -308,10 +178,9 @@ final class ObservationDelivery: Sendable {
     ) async -> ObservedValues<Value> {
         let registration = state.withLock { state -> Registration in
             let shouldSampleCurrentDelivery =
-                state.hasDelivered
-                    && (state.activeDeliveries == 0 || state.completedDeliveriesAwaitingSampling > 0)
+                state.hasDelivered && state.activeDeliveries == state.completedDeliveriesAwaitingSampling
 
-            guard state.isActive else {
+            guard state.phase != .finished else {
                 return Registration(
                     id: nil,
                     sampleImmediately: shouldSampleCurrentDelivery,
@@ -347,7 +216,7 @@ final class ObservationDelivery: Sendable {
 
         if registration.sampleImmediately {
             beforeImmediateSample?()
-            await sampler.sample()
+            await sample(sampler)
             if registration.finishDeliveryAfterSample {
                 finishActiveDelivery()
             }
@@ -374,24 +243,9 @@ final class ObservationDelivery: Sendable {
         )
     }
 
-    func bind(to slot: ObservationScopeSlot) {
-        let shouldCancelImmediately = state.withLock { state in
-            guard state.isActive else {
-                return true
-            }
-
-            state.slot = slot
-            return false
-        }
-
-        if shouldCancelImmediately {
-            slot.cancel()
-        }
-    }
-
     func beginDelivery() -> Bool {
         state.withLock { state in
-            guard state.isActive else {
+            guard state.phase != .finished else {
                 return false
             }
 
@@ -407,16 +261,14 @@ final class ObservationDelivery: Sendable {
             }
 
             state.hasDelivered = true
-            state.deliveryGeneration &+= 1
-            let generation = state.deliveryGeneration
-
-            guard !state.samplers.isEmpty || state.completedDeliveriesAwaitingSampling > 0 else {
+            guard !state.samplers.isEmpty else {
                 state.activeDeliveries -= 1
-                return (true, generation, false)
+                return (true, state.deliveryGeneration, false)
             }
 
+            state.deliveryGeneration &+= 1
             state.completedDeliveriesAwaitingSampling += 1
-            return (true, generation, true)
+            return (true, state.deliveryGeneration, true)
         }
 
         if delivery.isActive, !delivery.needsSampling {
@@ -431,38 +283,17 @@ final class ObservationDelivery: Sendable {
         )
     }
 
-    func discardDelivery() {
+    func cancel() {
         state.withLock { state in
-            guard state.activeDeliveries > 0 else {
-                return
-            }
-
-            state.activeDeliveries -= 1
+            if state.phase == .active { state.phase = .cancelled }
         }
-
-        finishSamplersIfInactiveAndIdle()
     }
 
     func finish() {
-        let samplers = state.withLock { state -> [any ObservationDeliverySampler] in
-            guard state.isActive || !state.samplers.isEmpty else {
-                return []
-            }
-
-            state.isActive = false
-            state.slot = nil
-
-            guard state.activeDeliveries == 0 else {
-                state.shouldFinishAfterDeliveries = true
-                return []
-            }
-
-            let samplers = state.samplers.values.map(\.sampler)
-            state.samplers.removeAll(keepingCapacity: true)
-            state.shouldFinishAfterDeliveries = false
-            return samplers
+        let samplers = state.withLock { state in
+            state.phase = .finished
+            return takeSamplersIfFinished(&state)
         }
-
         finish(samplers)
     }
 
@@ -491,7 +322,7 @@ final class ObservationDelivery: Sendable {
         }
 
         for sampler in samplers {
-            await sampler.sample()
+            await sample(sampler)
         }
 
         finishActiveDelivery()
@@ -515,7 +346,7 @@ final class ObservationDelivery: Sendable {
     private func finishSamplersIfInactiveAndIdle() {
         finish(
             state.withLock { state in
-                takeSamplersIfInactiveAndIdle(&state)
+                takeSamplersIfFinished(&state)
             }
         )
     }
@@ -526,14 +357,13 @@ final class ObservationDelivery: Sendable {
         }
     }
 
-    private func takeSamplersIfInactiveAndIdle(
+    private func takeSamplersIfFinished(
         _ state: inout State
     ) -> [any ObservationDeliverySampler] {
-        guard !state.isActive, state.activeDeliveries == 0, state.shouldFinishAfterDeliveries else {
+        guard state.phase == .finished, state.activeDeliveries == 0 else {
             return []
         }
 
-        state.shouldFinishAfterDeliveries = false
         let samplers = state.samplers.values.map(\.sampler)
         state.samplers.removeAll(keepingCapacity: true)
         return samplers
@@ -541,54 +371,39 @@ final class ObservationDelivery: Sendable {
 }
 
 final class ObservationDeliveryCompletionQueue: Sendable {
-    private struct State: Sendable {
-        var completions: [ObservationDeliveryCompletion] = []
-        var isDraining = false
-    }
-
-    private let state = Mutex(State())
+    // Each observation has one serial runner. Only passes with samplers
+    // advance the generation, so all generations through the latest are due.
+    private let latest = Mutex<UInt64?>(nil)
 
     func enqueue(_ completion: ObservationDeliveryCompletion) {
-        let shouldStartDrain = state.withLock { state in
-            state.completions.append(completion)
-            guard !state.isDraining else {
-                return false
-            }
-
-            state.isDraining = true
-            return true
+        guard completion.needsSampling else { return }
+        let shouldStart = latest.withLock { latest in
+            defer { latest = completion.generation }
+            return latest == nil
         }
-
-        if shouldStartDrain {
+        if shouldStart {
             Task {
-                await drain()
+                var generation = completion.generation
+                repeat {
+                    await completion.delivery.sampleActiveDeliveryAndFinish(generation: generation)
+                    let finished = latest.withLock { latest in
+                        guard latest == generation else { return false }
+                        latest = nil
+                        return true
+                    }
+                    if finished { return }
+                    generation &+= 1
+                } while true
             }
-        }
-    }
-
-    private func nextCompletion() -> ObservationDeliveryCompletion? {
-        state.withLock { state in
-            guard !state.completions.isEmpty else {
-                state.isDraining = false
-                return nil
-            }
-
-            return state.completions.removeFirst()
-        }
-    }
-
-    private func drain() async {
-        while let completion = nextCompletion() {
-            await completion.sampleAndFinish()
         }
     }
 }
 
 struct ObservationDeliveryCompletion: Sendable {
-    private let delivery: ObservationDelivery
+    fileprivate let delivery: ObservationDelivery
     private let isActive: Bool
-    private let generation: UInt64
-    private let needsSampling: Bool
+    fileprivate let generation: UInt64
+    fileprivate let needsSampling: Bool
 
     fileprivate init(
         delivery: ObservationDelivery,
@@ -609,18 +424,12 @@ struct ObservationDeliveryCompletion: Sendable {
 
         await delivery.sampleActiveDeliveryAndFinish(generation: generation)
     }
-
-    func finishWithoutSampling() {
-        guard isActive, needsSampling else {
-            return
-        }
-
-        delivery.finishActiveDelivery()
-    }
 }
 
 private protocol ObservationDeliverySampler: AnyObject, Sendable {
-    func sample() async
+    // Begin delivery on the tracking actor before hopping to the sampler.
+    // An isolated wrapper that only awaits sample() can hop back too late.
+    func sample(afterTrackingOn isolation: isolated (any Actor)?) async
     func finish()
 }
 
@@ -636,7 +445,7 @@ private final class ObservationDeliverySamplerBox<Value: Sendable>: ObservationD
         self.values = values
     }
 
-    func sample() async {
+    func sample(afterTrackingOn isolation: isolated (any Actor)?) async {
         guard values.beginDelivery() else {
             return
         }
@@ -668,7 +477,7 @@ private final class ObservationDeliveryActorSamplerBox<SampleIsolation: Actor, V
         self.values = values
     }
 
-    func sample() async {
+    func sample(afterTrackingOn isolation: isolated (any Actor)?) async {
         guard values.beginDelivery() else {
             return
         }

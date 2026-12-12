@@ -121,13 +121,16 @@ func runRandomizedObservationStress(
                     let token = register(model) { _ in
                         observedFlag.withLock { $0 = true }
                     }
-                    if let error = token.error {
-                        await failureRecorder.record(String(describing: error))
+                    let initial = await token.values { observedFlag.withLock { $0 } }
+                    guard await initial.waitUntilValue(true) else {
+                        let reason = token.error.map { String(describing: $0) } ?? "initial observation timed out"
+                        await failureRecorder.record(reason)
                         return
                     }
-                    defer { token.cancel() }
+                    initial.cancel()
 
                     for iteration in 0..<workerIterations {
+                        if Task.isCancelled { return }
                         let first = rng.nextInt(upperBound: 1_000_000_000)
                         let second = rng.nextInt(upperBound: 1_000_000_000) ^ 0x55AA_55AA
                         let firstYields = rng.nextInt(upperBound: 4)
@@ -151,8 +154,8 @@ func runRandomizedObservationStress(
                         }
                     }
 
-                    if !observedFlag.withLock({ $0 }) {
-                        await failureRecorder.record("worker=\(workerIndex), observation callback did not run")
+                    if let error = token.error {
+                        await failureRecorder.record(String(describing: error))
                     }
                 }
             }

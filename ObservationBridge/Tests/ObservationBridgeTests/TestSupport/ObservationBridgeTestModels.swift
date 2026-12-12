@@ -3,6 +3,30 @@ import Foundation
 import Synchronization
 @testable import ObservationBridge
 
+// The test scope owns each token while tests inspect its delivery.
+final class TestObservation: Sendable {
+    private let token: Mutex<PortableObservationTracking.Token?>
+    private let delivery: ObservationDelivery
+
+    init(_ token: consuming PortableObservationTracking.Token) {
+        delivery = token.delivery
+        self.token = Mutex(consume token)
+    }
+
+    var isActive: Bool { delivery.isActive }
+    var isIdleAfterCompletedDelivery: Bool { delivery._isIdleAfterCompletedDeliveryForTesting }
+
+    func cancel() {
+        token.withLock { $0 = nil }
+    }
+
+    func values<Value: Sendable>(
+        @_inheritActorContext _ sample: @escaping @isolated(any) @Sendable () -> Value
+    ) async -> ObservedValues<Value> {
+        await delivery.values(sample)
+    }
+}
+
 final class ObservationScope: @unchecked Sendable {
     private struct ID: Hashable, Sendable {
         let fileID: String
@@ -12,7 +36,7 @@ final class ObservationScope: @unchecked Sendable {
 
     private struct State: Sendable {
         var cancellationGeneration: UInt64 = 0
-        var tokens: [ID: PortableObservationTracking.Token] = [:]
+        var tokens: [ID: TestObservation] = [:]
     }
 
     private let storage = Mutex(State())
@@ -26,20 +50,17 @@ final class ObservationScope: @unchecked Sendable {
         _fileID: StaticString = #fileID,
         _line: UInt = #line,
         _column: UInt = #column
-    ) -> PortableObservationTracking.Token {
+    ) -> TestObservation {
         let pipeline = TestObservationScopePipeline(owner: owner, apply: apply)
         let cancellationGeneration = storage.withLock { state in
             state.cancellationGeneration
         }
-        let token = withPortableContinuousObservation(
-            options: options,
-            apply: { event in
-                pipeline.apply(event: event)
-            },
-            currentIsolation
-        )
+        let token = TestObservation(withPortableContinuousObservation(options: options) { event in
+            currentIsolation?.assertIsolated()
+            pipeline.apply(event: event)
+        })
         let id = ID(fileID: "\(_fileID)", line: _line, column: _column)
-        let insertion = storage.withLock { state -> (replaced: PortableObservationTracking.Token?, shouldCancel: Bool) in
+        let insertion = storage.withLock { state -> (replaced: TestObservation?, shouldCancel: Bool) in
             guard state.cancellationGeneration == cancellationGeneration else {
                 return (nil, true)
             }
@@ -181,23 +202,6 @@ final class MainActorCounterModel {
 @Observable
 final class MainActorOptionalCounterModel {
     var value: Int? = nil
-}
-
-final class ObservationCancellationProbe: @unchecked Sendable {
-    private let storage = Mutex<PortableObservationTracking.Token?>(nil)
-
-    func set(_ token: PortableObservationTracking.Token) {
-        storage.withLock { storedToken in
-            storedToken = token
-        }
-    }
-
-    func cancel() {
-        let token = storage.withLock { storedToken in
-            storedToken
-        }
-        token?.cancel()
-    }
 }
 
 final class ObservationScopeCancellationProbe: @unchecked Sendable {

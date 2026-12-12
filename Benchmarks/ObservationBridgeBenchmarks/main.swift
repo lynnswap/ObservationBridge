@@ -14,19 +14,6 @@ final class BenchmarkCounterModel: @unchecked Sendable {
     var value = 0
 }
 
-final class BenchmarkSink: @unchecked Sendable {
-    private var storage = 0
-
-    var value: Int {
-        storage
-    }
-
-    @inline(never)
-    func record(_ value: Int) {
-        storage &+= value
-    }
-}
-
 final class ChangeDeliveryRecorder: @unchecked Sendable {
     private let condition = NSCondition()
     private var callbackDeliveryCount = 0
@@ -104,6 +91,8 @@ private enum WaiterRegistrationHooks {
     }
 
     static func waitForCount(_ expectedCount: Int) throws {
+        // OS 27 manages its own waiting task outside the backport.
+        if #available(anyAppleOS 27.0, *) { return }
         let didReachCount = ObservationBridgeBenchmarkWaiterRegistrationHooksWaitForCount(
             UInt64(expectedCount),
             timeoutNanoseconds
@@ -273,7 +262,7 @@ enum ObservationBridgeBenchmarks {
     ) async throws -> BenchmarkExecutionResult {
         switch benchmarkCase {
         case .portableSetupTeardown:
-            return BenchmarkExecutionResult(checksum: runPortableSetupTeardown(iterations: iterations))
+            return BenchmarkExecutionResult(checksum: await runPortableSetupTeardown(iterations: iterations))
         #if canImport(_ObservationBridgeBenchmarkSupport)
         case .portableChangeRuntimeActivity:
             return try await runPortableChangeRuntimeActivity(iterations: iterations)
@@ -281,23 +270,27 @@ enum ObservationBridgeBenchmarks {
         }
     }
 
+    @MainActor
     @inline(never)
-    private static func runPortableSetupTeardown(iterations: Int) -> Int {
-        let sink = BenchmarkSink()
-
+    private static func runPortableSetupTeardown(iterations: Int) async -> Int {
+        var checksum = 0
         for index in 0..<iterations {
             let model = BenchmarkCounterModel()
             model.value = index
-            let token = withPortableContinuousObservation(options: []) { _ in
-                sink.record(model.value)
+            var token: PortableObservationTracking.Token?
+            let value: Int = await withCheckedContinuation { continuation in
+                token = withPortableContinuousObservation(options: []) { _ in
+                    continuation.resume(returning: model.value)
+                }
             }
-            token.cancel()
+            token.take()?.cancel()
+            checksum &+= value
         }
-
-        return sink.value
+        return checksum
     }
 
     #if canImport(_ObservationBridgeBenchmarkSupport)
+    @concurrent
     @inline(never)
     private static func runPortableChangeRuntimeActivity(
         iterations: Int
@@ -311,14 +304,14 @@ enum ObservationBridgeBenchmarks {
             WaiterRegistrationHooks.deactivate()
         }
 
-        let token = withPortableContinuousObservation { _ in
+        let token = withPortableContinuousObservation(options: .didSet) { @MainActor _ in
             recorder.recordCallback(model.value)
         }
-        defer {
-            token.cancel()
+        do {
+            try recorder.waitForCallbackDeliveryCount(1)
+        } catch {
+            throw token.error ?? error
         }
-        if let error = token.error { throw error }
-        try recorder.waitForCallbackDeliveryCount(1)
         try WaiterRegistrationHooks.waitForCount(1)
 
         let baseline = recorder.snapshot
@@ -329,7 +322,9 @@ enum ObservationBridgeBenchmarks {
         }
 
         for index in 0..<iterations {
-            model.value = index
+            // Serialize writes after each pass without adding a Swift task enqueue
+            // to the counters under test.
+            DispatchQueue.main.async { model.value = index }
             try recorder.waitForCallbackDeliveryCount(
                 baseline.callbackDeliveryCount + index + 1
             )
@@ -341,6 +336,7 @@ enum ObservationBridgeBenchmarks {
         let final = recorder.snapshot
         let finalWaiterRegistrationCount = WaiterRegistrationHooks.count
         let runtime = RuntimeEnqueueHooks.snapshot
+        token.cancel()
         let callbackDeliveries = final.callbackDeliveryCount - baseline.callbackDeliveryCount
         let waiterRegistrations = finalWaiterRegistrationCount - baselineWaiterRegistrationCount
         let totalEnqueues = runtime.globalEnqueues + runtime.mainExecutorEnqueues

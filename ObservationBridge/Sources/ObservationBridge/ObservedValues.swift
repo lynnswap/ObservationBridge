@@ -4,7 +4,7 @@ import Synchronization
 /// Records values sampled after portable observation delivery.
 ///
 /// `ObservedValues` is intended for tests that need to synchronize with
-/// ``withPortableContinuousObservation(options:apply:_:)`` delivery without
+/// ``withPortableContinuousObservation(options:apply:)`` delivery without
 /// sleeping. Instances are produced by
 /// ``PortableObservationTracking/Token/values(_:)`` or
 /// ``PortableObservationTracking/Token/values(isolation:_:)``. Keep the observation

@@ -4,9 +4,9 @@ public struct PortableObservationTracking: Sendable {}
 extension PortableObservationTracking {
     /// Options for portable continuous observation callbacks.
     ///
-    /// The initial pass is always delivered. An empty set requests no subsequent
-    /// passes, and the default option is ``didSet``. When both ``willSet`` and
-    /// ``didSet`` are requested, a normal mutation produces one did-set pass.
+    /// The runner schedules an initial pass. An empty set requests no subsequent
+    /// passes. When both ``willSet`` and ``didSet`` are requested, a synchronous
+    /// mutation on the callback's actor normally produces one did-set pass.
     public struct Options: OptionSet, Sendable, Hashable {
         /// The bit mask representing the selected event options.
         public let rawValue: UInt8
@@ -20,6 +20,10 @@ extension PortableObservationTracking {
 
         /// Re-runs the observation callback after observed state changes.
         public static let didSet = Options(rawValue: 1 << 1)
+
+        /// Re-runs the callback when a tracked registrar is deinitialized.
+        @available(anyAppleOS 27.0, *)
+        public static let `deinit` = Options(rawValue: 1 << 2)
 
         /// Creates observation options from a raw value.
         ///

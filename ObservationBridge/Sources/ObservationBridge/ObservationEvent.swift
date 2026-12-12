@@ -1,41 +1,5 @@
 import Observation
 
-/// The trigger key path captured for a single portable observation pass.
-///
-/// `AnyKeyPath` instances are immutable reference types, so sharing them across
-/// isolation domains is safe even though the type predates `Sendable`.
-struct ObservationEventTriggers: @unchecked Sendable {
-    private enum Storage {
-        case none
-        case exact(AnyKeyPath?)
-        case conservative
-    }
-
-    private var storage: Storage
-
-    /// No mutation triggered the pass (`.initial` passes).
-    static let none = ObservationEventTriggers(storage: .none)
-
-    /// A mutation triggered the pass, but its key path could not be preserved.
-    static let conservative = ObservationEventTriggers(storage: .conservative)
-
-    /// A mutation of `keyPath` triggered the pass.
-    static func keyPath(_ keyPath: AnyKeyPath?) -> ObservationEventTriggers {
-        ObservationEventTriggers(storage: .exact(keyPath))
-    }
-
-    func contains(_ keyPath: AnyKeyPath) -> Bool {
-        switch storage {
-        case .none:
-            false
-        case .exact(let trigger):
-            trigger == keyPath
-        case .conservative:
-            true
-        }
-    }
-}
-
 extension PortableObservationTracking {
     /// Information about a single portable observation pass.
     ///
@@ -49,6 +13,7 @@ extension PortableObservationTracking {
                 case initial
                 case willSet
                 case didSet
+                case `deinit`
             }
 
             private let rawValue: RawValue
@@ -71,7 +36,13 @@ extension PortableObservationTracking {
                 Kind(rawValue: .didSet)
             }
 
-            /// The event name: `initial`, `willSet`, or `didSet`.
+            /// A pass triggered by the deinitialization of a tracked registrar.
+            @available(anyAppleOS 27.0, *)
+            public static var `deinit`: Kind {
+                Kind(rawValue: .deinit)
+            }
+
+            /// The name of this event kind.
             public var description: String {
                 switch rawValue {
                 case .initial:
@@ -80,6 +51,8 @@ extension PortableObservationTracking {
                     "willSet"
                 case .didSet:
                     "didSet"
+                case .deinit:
+                    "deinit"
                 }
             }
 
@@ -91,44 +64,70 @@ extension PortableObservationTracking {
         /// The reason the observation callback is running.
         public let kind: Kind
 
-        private let triggers: ObservationEventTriggers
-
-        private let cancellation: (@Sendable () -> Void)?
-
-        init(
-            kind: Kind,
-            triggers: ObservationEventTriggers = .none,
-            cancellation: (@Sendable () -> Void)? = nil
-        ) {
-            self.kind = kind
-            self.triggers = triggers
-            self.cancellation = cancellation
+        @safe
+        private enum Source {
+            case backport(AnyKeyPath?, ObservationScopeSlot)
+            case native(UnsafeRawPointer, ObservationDelivery)
         }
 
-        /// Returns whether this pass was triggered by a mutation of the supplied key path.
+        private let source: Source
+
+        init(kind: Kind, keyPath: AnyKeyPath?, slot: ObservationScopeSlot) {
+            self.kind = kind
+            source = .backport(keyPath, slot)
+        }
+
+        @available(anyAppleOS 27.0, *)
+        private init(kind: Kind, native: UnsafePointer<ObservationTracking.Event>, delivery: ObservationDelivery) {
+            self.kind = kind
+            source = unsafe .native(UnsafeRawPointer(native), delivery)
+        }
+
+        @available(anyAppleOS 27.0, *)
+        static func deliver(_ event: borrowing ObservationTracking.Event, to callback: ObservationCallback) {
+            let kind: Kind
+            switch event.kind {
+            case .initial: kind = .initial
+            case .willSet: kind = .willSet
+            case .didSet: kind = .didSet
+            case .deinit: kind = .deinit
+            default: return
+            }
+
+            // The native type is unavailable on older OSes. The borrowed, noncopyable
+            // wrapper keeps this type-erased pointer inside the native callback.
+            withUnsafePointer(to: event) { pointer in
+                unsafe callback(Event(kind: kind, native: pointer, delivery: callback.delivery))
+            }
+        }
+
+        /// Returns whether the key path triggered this pass.
         ///
-        /// On the exact runtime path, mutation passes compare the captured trigger
-        /// key path to `keyPath`. Initial passes return `false`.
-        ///
-        /// Key paths carry no instance identity: two tracked objects of the same type are
-        /// indistinguishable, and the comparison is exact, so a subclass-rooted key path does
-        /// not match its superclass storage.
-        ///
-        /// In the native OS 27+ fallback, mutation passes conservatively return
-        /// `true`, including for unrelated key paths. This method filters work in
-        /// the current pass; read observable values on every pass to keep tracking
-        /// them. See <doc:ContinuousObservation> for examples.
-        ///
-        /// - Parameter keyPath: The observable property to compare with this pass's trigger.
-        /// - Returns: Whether the key path matches the trigger, or `true` for any
-        ///   key path during a fallback mutation pass. Initial passes return `false`.
+        /// The comparison is exact and has no instance identity. Read observable
+        /// values on every pass to keep tracking them, even when this returns false.
         public func matches(_ keyPath: PartialKeyPath<some Observable>) -> Bool {
-            triggers.contains(keyPath)
+            switch source {
+            case .backport(let changed, _):
+                return changed == keyPath
+            case .native(let pointer, _):
+                if #available(anyAppleOS 27.0, *) {
+                    return unsafe pointer.assumingMemoryBound(to: ObservationTracking.Event.self).pointee.matches(keyPath)
+                }
+                return false
+            }
         }
 
         /// Cancels the continuous observation associated with this event.
         public func cancel() {
-            cancellation?()
+            switch source {
+            case .backport(_, let slot):
+                slot.cancel()
+            case .native(let pointer, let delivery):
+                if #available(anyAppleOS 27.0, *) {
+                    unsafe pointer.assumingMemoryBound(to: ObservationTracking.Event.self).pointee.cancel()
+                    delivery.cancel()
+                }
+            }
         }
     }
 }

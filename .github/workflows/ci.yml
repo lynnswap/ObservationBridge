@@ -27,12 +27,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - swift: '6.3'
-            runner: macos-26
-            xcode_major: '26'
-            xcode_minimum: '26.5'
-            allow_prerelease: 'false'
-            allow_unavailable: 'false'
           - swift: '6.4+'
             runner: xcode-27
             xcode_major: '27'

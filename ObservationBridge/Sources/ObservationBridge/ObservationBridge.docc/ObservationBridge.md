@@ -4,20 +4,20 @@ Write continuous Observation callbacks with a portable `withContinuousObservatio
 
 ## Overview
 
-Start an observation with ``withPortableContinuousObservation(options:apply:_:)``
+Start an observation with ``withPortableContinuousObservation(options:apply:)``
 and read the observable properties you want to track in its callback. Retain the
 returned ``PortableObservationTracking/Token`` for as long as you need updates.
-The callback inherits the caller's actor context and observes subsequent changes
-with the `.didSet` option by default.
+Pass `.didSet` to observe changes after a mutation. The callback runs on its
+inferred or explicitly specified actor.
 
-Runtime preparation happens automatically when needed. You can optionally call
-``PortableObservationTracking/prepare()`` during asynchronous application setup
-to warm up the runtime. An observation can start before preparation finishes;
-synchronous startup searches for its runtime support or joins the running work
-it needs.
+On OS 27 and later, ObservationBridge forwards callbacks to the native
+`withContinuousObservation` API. Earlier systems use private Observation APIs
+through ABIBridge. Both implementations schedule the first callback
+asynchronously. On earlier systems, you can call
+``PortableObservationTracking/prepare()`` to warm up the runtime.
 
-ObservationBridge requires Swift 6.3 or later and supports iOS 18.4+, Mac Catalyst
-18.4+, macOS 15.4+, tvOS 18.4+, watchOS 11.4+, and visionOS 2.4+. Add
+ObservationBridge requires Swift 6.4 or later and supports iOS 18.4+, Mac Catalyst
+18.4+, macOS 15.4+, tvOS 18.4+, watchOS 27+, and visionOS 2.4+. Add
 `https://github.com/lynnswap/ObservationBridge.git` as a Swift Package Manager
 dependency and select the `ObservationBridge` product for your target.
 
@@ -36,7 +36,7 @@ values.
 ### Continuous observation
 
 - ``PortableObservationTracking/prepare()``
-- ``withPortableContinuousObservation(options:apply:_:)``
+- ``withPortableContinuousObservation(options:apply:)``
 - ``PortableObservationTracking``
 - ``PortableObservationTracking/Options``
 - ``PortableObservationTracking/Event``
