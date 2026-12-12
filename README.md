@@ -1,8 +1,9 @@
 # ObservationBridge
 
-ObservationBridge uses Swift's `withContinuousObservation(options:apply:)` on
-OS 27 and later. On earlier systems it backports `.willSet` and `.didSet` using
-private Observation APIs through ABIBridge. The `.deinit` option requires OS 27.
+ObservationBridge backports Swift's one-shot and continuous observation APIs.
+On OS 27 and later, both use the native implementation. Earlier systems support
+`.willSet` and `.didSet` through private Observation APIs. The `.deinit` option
+requires OS 27.
 
 ## Requirements
 
@@ -15,6 +16,39 @@ Add `https://github.com/lynnswap/ObservationBridge.git` as a Swift Package
 Manager dependency and select the `ObservationBridge` product for your target.
 
 ## Quick start
+
+### Track the next change
+
+Use `withPortableObservationTracking` to return the current value and receive
+a synchronous notification when a property you read changes.
+
+```swift
+import Observation
+import ObservationBridge
+
+@Observable
+final class Counter {
+    var count = 0
+}
+
+let counter = Counter()
+let initial = withPortableObservationTracking(options: [.willSet, .didSet]) {
+    counter.count
+} onChange: { event in
+    print(event.kind)
+}
+
+print(initial)      // 0
+counter.count = 1   // willSet, then didSet
+counter.count = 2   // No further notifications
+```
+
+Call `event.cancel()` during `.willSet` to skip `.didSet`. If the read throws,
+the function propagates that error without calling `onChange`. On earlier
+systems, one-shot tracking links directly to Swift's Observation SPI and
+requires no preparation.
+
+### Observe continuously
 
 Call `bindModel()` when the view is ready. Read observable properties in the
 callback and retain the returned token for as long as you need updates.
@@ -51,8 +85,8 @@ before `bindModel()` returns, render the current state explicitly.
 Set `observation = nil` to stop observing. A change that already woke the
 observer may still produce one last callback.
 
-On earlier systems the first observation prepares the private APIs it needs
-on a worker. You can warm them up with
+On earlier systems the first continuous observation uses ABIBridge to prepare
+the private APIs on a worker. You can warm them up with
 `try await PortableObservationTracking.prepare()`. Check `observation?.error`
 if an observation stops because preparation or tracking failed.
 

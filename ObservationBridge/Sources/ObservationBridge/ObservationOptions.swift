@@ -1,37 +1,46 @@
-/// A namespace for portable continuous observation API types.
+import Observation
+
+/// A namespace for portable observation types.
 public struct PortableObservationTracking: Sendable {}
 
 extension PortableObservationTracking {
-    /// Options for portable continuous observation callbacks.
+    /// Notifications requested by one-shot and continuous observation.
     ///
-    /// The runner schedules an initial pass. An empty set requests no subsequent
-    /// passes. When both ``willSet`` and ``didSet`` are requested, a synchronous
-    /// mutation on the callback's actor normally produces one did-set pass.
+    /// A single mutation can deliver both ``willSet`` and ``didSet`` during
+    /// one-shot tracking. Continuous observation can coalesce them into one pass.
     public struct Options: OptionSet, Sendable, Hashable {
         /// The bit mask representing the selected event options.
         public let rawValue: UInt8
 
-        /// Re-runs the observation callback for a will-set event.
-        ///
-        /// The event identifies the mutation trigger. Callback reads may already
-        /// include the new value because delivery follows continuous observation
-        /// scheduling.
+        /// Observes notifications sent before a tracked property changes.
         public static let willSet = Options(rawValue: 1 << 0)
 
-        /// Re-runs the observation callback after observed state changes.
+        /// Observes notifications sent after a tracked property changes.
         public static let didSet = Options(rawValue: 1 << 1)
 
-        /// Re-runs the callback when a tracked registrar is deinitialized.
+        /// Observes the deinitialization of a tracked registrar.
         @available(anyAppleOS 27.0, *)
         public static let `deinit` = Options(rawValue: 1 << 2)
 
         /// Creates observation options from a raw value.
         ///
-        /// An empty option set delivers only the initial observation callback.
+        /// An empty set requests no notifications. A continuous observation
+        /// still schedules its initial pass.
         ///
         /// - Parameter rawValue: The bit mask representing the selected event options.
         public init(rawValue: UInt8) {
             self.rawValue = rawValue
         }
+    }
+}
+
+@available(anyAppleOS 27.0, *)
+extension PortableObservationTracking.Options {
+    var native: ObservationTracking.Options {
+        var options = ObservationTracking.Options()
+        if contains(.willSet) { options.insert(.willSet) }
+        if contains(.didSet) { options.insert(.didSet) }
+        if contains(.deinit) { options.insert(.deinit) }
+        return options
     }
 }
