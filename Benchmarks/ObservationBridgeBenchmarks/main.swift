@@ -290,6 +290,7 @@ enum ObservationBridgeBenchmarks {
     }
 
     #if canImport(_ObservationBridgeBenchmarkSupport)
+    @concurrent
     @inline(never)
     private static func runPortableChangeRuntimeActivity(
         iterations: Int
@@ -321,8 +322,9 @@ enum ObservationBridgeBenchmarks {
         }
 
         for index in 0..<iterations {
-            // The next write must follow the end of the previous tracking pass.
-            await MainActor.run { model.value = index }
+            // Serialize writes after each pass without adding a Swift task enqueue
+            // to the counters under test.
+            DispatchQueue.main.async { model.value = index }
             try recorder.waitForCallbackDeliveryCount(
                 baseline.callbackDeliveryCount + index + 1
             )
@@ -331,10 +333,10 @@ enum ObservationBridgeBenchmarks {
             )
         }
 
-        token.cancel()
         let final = recorder.snapshot
         let finalWaiterRegistrationCount = WaiterRegistrationHooks.count
         let runtime = RuntimeEnqueueHooks.snapshot
+        token.cancel()
         let callbackDeliveries = final.callbackDeliveryCount - baseline.callbackDeliveryCount
         let waiterRegistrations = finalWaiterRegistrationCount - baselineWaiterRegistrationCount
         let totalEnqueues = runtime.globalEnqueues + runtime.mainExecutorEnqueues

@@ -76,7 +76,7 @@ final class ObservationScopeSlot: Sendable {
                 ))
             }
             do {
-                if let track {
+                if let track, !cancelled {
                     try track(apply)
                 } else {
                     apply()
