@@ -141,16 +141,7 @@ final class ObservationDelivery: Sendable {
     }
 
     private func sample(_ sampler: any ObservationDeliverySampler) async {
-        await sample(sampler, afterTrackingOn: state.withLock { $0.trackingIsolation })
-    }
-
-    private func sample(
-        _ sampler: any ObservationDeliverySampler,
-        afterTrackingOn isolation: isolated (any Actor)?
-    ) async {
-        // Entering the runner's actor orders both immediate and queued samples
-        // after the native registrar has installed the pass's dependencies.
-        await sampler.sample()
+        await sampler.sample(afterTrackingOn: state.withLock { $0.trackingIsolation })
     }
 
     /// Samples a value after each completed observation delivery.
@@ -455,7 +446,9 @@ struct ObservationDeliveryCompletion: Sendable {
 }
 
 private protocol ObservationDeliverySampler: AnyObject, Sendable {
-    func sample() async
+    // Begin delivery on the tracking actor before hopping to the sampler.
+    // An isolated wrapper that only awaits sample() can hop back too late.
+    func sample(afterTrackingOn isolation: isolated (any Actor)?) async
     func finish()
 }
 
@@ -471,7 +464,7 @@ private final class ObservationDeliverySamplerBox<Value: Sendable>: ObservationD
         self.values = values
     }
 
-    func sample() async {
+    func sample(afterTrackingOn isolation: isolated (any Actor)?) async {
         guard values.beginDelivery() else {
             return
         }
@@ -503,7 +496,7 @@ private final class ObservationDeliveryActorSamplerBox<SampleIsolation: Actor, V
         self.values = values
     }
 
-    func sample() async {
+    func sample(afterTrackingOn isolation: isolated (any Actor)?) async {
         guard values.beginDelivery() else {
             return
         }
