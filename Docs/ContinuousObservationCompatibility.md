@@ -3,7 +3,7 @@
 ObservationBridge uses private Observation overloads through ABIBridge to
 register mutations synchronously and capture the exact triggering key path.
 On OS 27 and later, native one-shot tracking also supplies `.deinit` events.
-For actor-isolated callbacks, Swift's native continuous observation handles
+Swift's native continuous observation handles
 the first pending change and tracks subsequent reads. The first native pass
 delivers the pending event so the client sees only one initial callback.
 

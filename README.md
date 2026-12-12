@@ -3,7 +3,7 @@
 ObservationBridge supports one-shot and continuous observation. Continuous
 observation runs its first pass synchronously on the caller's actor and uses
 ABIBridge for initial mutation tracking on all systems. On OS 27 and later,
-Swift handles further updates for actor-isolated callbacks.
+Swift handles further updates.
 One-shot tracking uses the native API on OS 27 and later. Both APIs support
 `.deinit` on OS 27 and later.
 

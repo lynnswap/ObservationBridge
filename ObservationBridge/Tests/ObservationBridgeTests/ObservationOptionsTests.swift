@@ -127,6 +127,21 @@ final class ObservationOptionsTests {
     }
 
     @Test
+    func aMatchingKeyPathAloneCannotSuppressAChange() async {
+        // Concurrent callbacks share the SPI's last changed key path. Reuse
+        // the signal's path to reproduce the value a racing writer can see.
+        let dependency = ObservationCancellation()
+        let changed = Mutex(false)
+        let token = withPortableContinuousObservation { event in
+            dependency.recordAccess()
+            if event.kind == .didSet { changed.withLock { $0 = true } }
+        }
+        dependency.didSet()
+        #expect(await waitUntilCondition { changed.withLock { $0 } })
+        token.cancel()
+    }
+
+    @Test
     func cancellingBeforeAnyChangeReleasesTrackedKeys() {
         let lookup = Lookup()
         let trackedKey = WeakBox<NSObject>()

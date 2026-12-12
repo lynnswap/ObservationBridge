@@ -10,8 +10,8 @@ keeps the observation alive.
 
 Continuous observation registers mutations through ABIBridge on every OS.
 On OS 27 and later, Swift's native API supplies deinitialization events.
-After the first change, actor-isolated callbacks use native continuous
-observation for subsequent updates.
+After the first change, Swift's native continuous observation tracks
+subsequent updates.
 
 ```swift
 import ObservationBridge

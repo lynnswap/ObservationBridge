@@ -71,7 +71,7 @@ final class ObservationScopeSlot: Sendable {
     }
 
     func run(
-        isolation: isolated (any Actor)?,
+        isolation: isolated any Actor,
         callback: ObservationCallback,
         options: PortableObservationTracking.Options,
         runtime: ObservationRuntime?,
@@ -90,8 +90,8 @@ final class ObservationScopeSlot: Sendable {
                 ))
                 continue
             }
-            if #available(anyAppleOS 27.0, *), let isolation, delivery.isActive {
-                await startNative(isolation: isolation, callback: callback, options: options)
+            if #available(anyAppleOS 27.0, *), delivery.isActive {
+                startNative(isolation: isolation, callback: callback, options: options)
                 return
             }
             try deliver(callback, options: options, runtime: runtime)

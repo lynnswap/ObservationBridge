@@ -25,13 +25,13 @@ public func withPortableContinuousObservation(
 ) -> PortableObservationTracking.Token {
     // A nonisolated callback can start inline without retaining the caller's
     // actor in the task that waits for future changes.
-    let isolation = apply.isolation
+    let isolation = apply.isolation ?? ObservationExecutor()
     let callback = ObservationCallback(apply, trackingIsolation: isolation)
     let slot = ObservationScopeSlot(delivery: callback.delivery)
     let token = PortableObservationTracking.Token(delivery: callback.delivery) { slot.cancel() }
     do {
         let runtime = try ObservationRuntime.Mode(options).map { try ObservationRuntime($0, using: .shared) }
-        let startsInline = isolation == nil || isolation.map(ObjectIdentifier.init) == currentIsolation.map(ObjectIdentifier.init)
+        let startsInline = apply.isolation == nil || ObjectIdentifier(isolation) == currentIsolation.map(ObjectIdentifier.init)
         if startsInline {
             try slot.deliver(callback, options: options, runtime: runtime)
         }
@@ -52,6 +52,10 @@ public func withPortableContinuousObservation(
     }
     return token
 }
+
+// Native observation installs its reads after apply returns. Serialize sampling
+// with that installation even when the client has no actor of its own.
+private actor ObservationExecutor {}
 
 extension PortableObservationTracking {
     /// A failure starting or running a portable observation.
@@ -174,14 +178,15 @@ struct ObservationRuntime: Sendable {
     typealias Operation = (() -> Void) throws -> Void
     typealias ChangeHandler = @Sendable (Change) -> Void
 
+    @TaskLocal private static var acquiringHandle = false
+
     func makeTrackingOperation(slot: ObservationScopeSlot, generation: UInt64) throws -> Operation {
         let register = try makeTrackingOperation { [weak slot] change in
             let keyPath: AnyKeyPath?
             do {
-                keyPath = try change.changedKeyPath()
-                if keyPath == \ObservationCancellation.self {
-                    // The SPI exposes the tracking handle only during a callback.
-                    // Own a copy of the Sendable handle before the borrow ends.
+                // The SPI shares its last changed key path across writers.
+                // Only the synchronous call that requests the handle is internal.
+                if Self.acquiringHandle {
                     let handle = try change.tracking.copy().take(as: ObservationTracking.self)
                     slot?.installCancellation(for: generation) { [weak slot, cancel] in
                         do {
@@ -192,6 +197,7 @@ struct ObservationRuntime: Sendable {
                     }
                     return
                 }
+                keyPath = try change.changedKeyPath()
             } catch {
                 let failure = change.cancelAfterFailure(error)
                 slot?.fail(failure)
@@ -215,10 +221,12 @@ struct ObservationRuntime: Sendable {
             }
             // Signal before any enclosing tracking scope installs its reads.
             // Later cancellation must never mutate a dependency of that scope.
-            if case .single(_, .willSet) = function {
-                signal.willSet()
-            } else {
-                signal.didSet()
+            Self.$acquiringHandle.withValue(true) {
+                if case .single(_, .willSet) = function {
+                    signal.willSet()
+                } else {
+                    signal.didSet()
+                }
             }
         }
     }
