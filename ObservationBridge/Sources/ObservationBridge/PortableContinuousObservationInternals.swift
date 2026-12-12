@@ -27,17 +27,22 @@ final class ObservationScopeSlot: Sendable {
         var cancelled = false
         var pending: PendingEvent?
         var continuation: CheckedContinuation<Bool, Never>?
-        // Overlapping writes can each request a will-set pass. Keep their
-        // outstanding did-set handlers until a completed write wakes the loop.
-        var registrations: [Registration] = []
+        var current: Registration?
+        // A will-set pass can start tracking a different property before the
+        // first write completes. Each SPI subscription ends on its own did-set.
+        var awaitingDidSet: [ObjectIdentifier: Registration] = [:]
 
         func contains(_ registration: Registration) -> Bool {
-            registrations.contains { $0 === registration }
+            current === registration || awaitingDidSet[ObjectIdentifier(registration)] != nil
         }
 
         mutating func takeRegistrations() -> [Registration] {
-            defer { registrations = [] }
-            return registrations
+            var retired = Array(awaitingDidSet.values)
+            if let current = current.take(), awaitingDidSet[ObjectIdentifier(current)] == nil {
+                retired.append(current)
+            }
+            awaitingDidSet.removeAll()
+            return retired
         }
     }
 
@@ -55,10 +60,17 @@ final class ObservationScopeSlot: Sendable {
     func emitChange(kind: PortableObservationTracking.Event.Kind, keyPath: AnyKeyPath?, registration: Registration) {
         let continuation = state.withLock { state -> CheckedContinuation<Bool, Never>? in
             guard state.contains(registration) else { return nil }
-            if kind != .didSet, registration !== state.registrations.last { return nil }
+            if kind == .didSet {
+                state.awaitingDidSet.removeValue(forKey: ObjectIdentifier(registration))
+            } else if registration !== state.current {
+                return nil
+            }
             // A writer can still be returning from willSet after another
             // writer has completed the registration. Preserve that final event.
             if let pending = state.pending, pending.kind != .willSet { return nil }
+            if kind == .willSet {
+                state.awaitingDidSet[ObjectIdentifier(registration)] = registration
+            }
             state.pending = PendingEvent(kind: kind, keyPath: keyPath)
             defer { state.continuation = nil }
             return state.continuation
@@ -96,7 +108,7 @@ final class ObservationScopeSlot: Sendable {
             // With both notifications the original registration is still
             // listening for didSet. Keep it until the write has completed,
             // including when the writer finishes during this callback.
-            if options.contains([.willSet, .didSet]), let pending = takeWillSet() {
+            if options.contains([.willSet, .didSet]), let pending = takeIntermediateEvent() {
                 let event = PortableObservationTracking.Event(kind: pending.kind, keyPath: pending.keyPath, slot: self)
                 try track(event, callback: callback, options: options, runtime: runtime)
                 continue
@@ -109,11 +121,10 @@ final class ObservationScopeSlot: Sendable {
         }
     }
 
-    private func takeWillSet() -> PendingEvent? {
+    private func takeIntermediateEvent() -> PendingEvent? {
         state.withLock { state in
-            guard let pending = state.pending, pending.kind == .willSet else { return nil }
-            state.pending = nil
-            return pending
+            guard !state.awaitingDidSet.isEmpty else { return nil }
+            return state.pending.take()
         }
     }
 
@@ -140,7 +151,7 @@ final class ObservationScopeSlot: Sendable {
                 if event.kind == .initial {
                     let (pending, cancelled, retire) = state.withLock { state in
                         let retire = state.takeRegistrations()
-                        if !state.cancelled { state.registrations = [Registration(cancel: native.cancel)] }
+                        if !state.cancelled { state.current = Registration(cancel: native.cancel) }
                         return (state.pending.take(), state.cancelled, retire)
                     }
                     for registration in retire { registration.cancel() }
@@ -196,21 +207,27 @@ final class ObservationScopeSlot: Sendable {
         // changed key path. Signal only after retiring this registration.
         let signal = runtime == nil ? nil : ObservationCancellation.unenclosed()
         let registration = Registration { signal?.cancel() }
-        let active = state.withLock { state in
-            guard !state.cancelled else { return false }
-            state.registrations.append(registration)
-            return true
-        }
-        guard active else {
+        guard delivery.isActive else {
             callback(event)
             return
         }
         let track = try runtime?.makeTrackingOperation(slot: self, registration: registration)
+        var retire: Registration?
+        defer { retire?.cancel() }
         try callback(event, tracking: { read in
             func register() {
                 func collect() {
                     read()
                     signal?.recordAccess()
+                    // Keep the preceding reads eligible during the callback,
+                    // which may itself trigger another will-set.
+                    retire = state.withLock { state -> Registration? in
+                        guard !state.cancelled else { return nil }
+                        let previous = state.current
+                        state.current = registration
+                        guard let previous, !state.contains(previous) else { return nil }
+                        return previous
+                    }
                 }
                 if #available(anyAppleOS 27.0, *), options.contains(.deinit) {
                     // Native tracking cancels its deinit handlers on a mutation.
