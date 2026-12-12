@@ -264,7 +264,7 @@ final class ObservationDelivery: Sendable {
             state.deliveryGeneration &+= 1
             let generation = state.deliveryGeneration
 
-            guard !state.samplers.isEmpty || state.completedDeliveriesAwaitingSampling > 0 else {
+            guard !state.samplers.isEmpty else {
                 state.activeDeliveries -= 1
                 return (true, generation, false)
             }

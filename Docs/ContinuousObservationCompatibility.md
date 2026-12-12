@@ -59,7 +59,7 @@ The important rules are:
 - Mutation callbacks are coalesced through one stored event slot.
 - The callback reads the latest observable values at delivery time.
 - `event.matches(_:)` compares against the stored event's triggering key path.
-- Mutations performed inside `apply` are not delivered by the current tracking.
+- Replacement tracking covers properties read by `apply` once the callback returns.
 
 ```mermaid
 flowchart TD
@@ -102,14 +102,13 @@ did-set callbacks for one mutation. Native `withContinuousObservation` exposes a
 single stored event to the continuous callback. In the observed iOS 27 behavior,
 did-set wins for a normal mutation on the same actor. If the actor resumes
 between notifications, the runner can deliver the will-set event first.
+The previous registration stays active until did-set. A write to another
+tracked property inside that will-set callback can trigger another pass.
 
 ```text
 initial: value=0 secondary=0 matches(value)=false matches(secondary)=false
 didSet:  value=1 secondary=0 matches(value)=true  matches(secondary)=false
 ```
-
-ObservationBridge follows the native continuous callback cadence, not the
-lower-level one-shot SPI cadence.
 
 ## Synchronous Consecutive Mutations
 
@@ -146,11 +145,12 @@ continuous event shape.
 
 ## Callback-Internal Mutations
 
-Mutations performed inside the observation callback are not delivered by native
-continuous observation.
+With `.didSet` alone, writes inside the callback below do not trigger
+another pass. The previous registration has ended and the next one starts
+after the callback returns.
 
 ```swift
-withContinuousObservation(options: .didSet) { event in
+let token = withContinuousObservation(options: .didSet) { event in
     _ = model.value
     _ = model.secondary
 
@@ -167,9 +167,6 @@ Observed native result:
 initial: value=0 secondary=0
 didSet:  value=1 secondary=0 matches(value)=true
 ```
-
-ObservationBridge does not keep previous tracking armed through the callback
-body in a way that makes callback-internal mutations produce another pass.
 
 ## Event Cancellation
 
