@@ -70,15 +70,11 @@ private actor NativeContinuousObservation {
         callback: ObservationCallback,
         isolation: isolated any Actor
     ) {
-        var native = ObservationTracking.Options()
-        if options.contains(.willSet) { native.insert(.willSet) }
-        if options.contains(.didSet) { native.insert(.didSet) }
-        if options.contains(.deinit) { native.insert(.deinit) }
         state.withLock { state in
             guard !state.cancelled else { return }
-            state.token = withContinuousObservation(options: native) { event in
+            state.token = withContinuousObservation(options: options.native) { event in
                 isolation.assertIsolated()
-                PortableObservationTracking.Event.deliver(event, to: callback)
+                PortableObservationTracking.Event.deliver(event, delivery: callback.delivery, to: callback.callAsFunction)
             }
         }
     }

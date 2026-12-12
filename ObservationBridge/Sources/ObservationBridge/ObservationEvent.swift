@@ -25,8 +25,8 @@ extension PortableObservationTracking {
 
             /// A pass triggered by a will-set event.
             ///
-            /// Callback reads may already include the new value; this kind
-            /// identifies the trigger and does not provide a pre-mutation snapshot.
+            /// One-shot tracking calls the handler before the write. A continuous
+            /// callback can run later and read the new value.
             public static var willSet: Kind {
                 Kind(rawValue: .willSet)
             }
@@ -67,7 +67,8 @@ extension PortableObservationTracking {
         @safe
         private enum Source {
             case backport(AnyKeyPath?, ObservationScopeSlot)
-            case native(UnsafeRawPointer, ObservationDelivery)
+            case tracking(ObservationTracking)
+            case native(UnsafeRawPointer, ObservationDelivery?)
         }
 
         private let source: Source
@@ -77,14 +78,23 @@ extension PortableObservationTracking {
             source = .backport(keyPath, slot)
         }
 
+        init(kind: Kind, tracking: ObservationTracking) {
+            self.kind = kind
+            source = .tracking(tracking)
+        }
+
         @available(anyAppleOS 27.0, *)
-        private init(kind: Kind, native: UnsafePointer<ObservationTracking.Event>, delivery: ObservationDelivery) {
+        private init(kind: Kind, native: UnsafePointer<ObservationTracking.Event>, delivery: ObservationDelivery?) {
             self.kind = kind
             source = unsafe .native(UnsafeRawPointer(native), delivery)
         }
 
         @available(anyAppleOS 27.0, *)
-        static func deliver(_ event: borrowing ObservationTracking.Event, to callback: ObservationCallback) {
+        static func deliver(
+            _ event: borrowing ObservationTracking.Event,
+            delivery: ObservationDelivery? = nil,
+            to callback: (borrowing Event) -> Void
+        ) {
             let kind: Kind
             switch event.kind {
             case .initial: kind = .initial
@@ -97,18 +107,20 @@ extension PortableObservationTracking {
             // The native type is unavailable on older OSes. The borrowed, noncopyable
             // wrapper keeps this type-erased pointer inside the native callback.
             withUnsafePointer(to: event) { pointer in
-                unsafe callback(Event(kind: kind, native: pointer, delivery: callback.delivery))
+                unsafe callback(Event(kind: kind, native: pointer, delivery: delivery))
             }
         }
 
         /// Returns whether the key path triggered this pass.
         ///
-        /// The comparison is exact and has no instance identity. Read observable
-        /// values on every pass to keep tracking them, even when this returns false.
+        /// The comparison is exact and has no instance identity. For continuous
+        /// observation, read the properties you want to track on every pass.
         public func matches(_ keyPath: PartialKeyPath<some Observable>) -> Bool {
             switch source {
             case .backport(let changed, _):
                 return changed == keyPath
+            case .tracking(let tracking):
+                return tracking.portableChangedKeyPath() == keyPath
             case .native(let pointer, _):
                 if #available(anyAppleOS 27.0, *) {
                     return unsafe pointer.assumingMemoryBound(to: ObservationTracking.Event.self).pointee.matches(keyPath)
@@ -117,15 +129,21 @@ extension PortableObservationTracking {
             }
         }
 
-        /// Cancels the continuous observation associated with this event.
+        /// Cancels the tracking associated with this event.
+        ///
+        /// During one-shot tracking, cancelling a will-set event also suppresses
+        /// its did-set notification. During continuous observation, this stops
+        /// the observation.
         public func cancel() {
             switch source {
             case .backport(_, let slot):
                 slot.cancel()
+            case .tracking(let tracking):
+                tracking.cancelPortableTracking()
             case .native(let pointer, let delivery):
                 if #available(anyAppleOS 27.0, *) {
                     unsafe pointer.assumingMemoryBound(to: ObservationTracking.Event.self).pointee.cancel()
-                    delivery.cancel()
+                    delivery?.cancel()
                 }
             }
         }
