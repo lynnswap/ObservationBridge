@@ -82,7 +82,7 @@ func trackOnce<Value: ~Copyable, Failure: Error>(
     // The SPI accepts only nonthrowing bodies with copyable results. Keep the
     // actual result on the caller's stack and pass Void through the SPI.
     var result: Swift.Result<Value, Failure>?
-    var failedRead: FailedRead?
+    var failedRead: ObservationCancellation?
     let tracking = OneShotTracking()
     tracking.install {
         let track = try makeTrackingOperation(tracking.notify)
@@ -92,7 +92,8 @@ func trackOnce<Value: ~Copyable, Failure: Error>(
                 result = .success(value)
             case .failure(let error):
                 result = .failure(error)
-                failedRead = FailedRead()
+                failedRead = ObservationCancellation()
+                failedRead?.recordAccess()
             }
         }
         return failedRead == nil ? onChange : nil
@@ -161,13 +162,12 @@ final class OneShotTracking: Sendable {
     }
 }
 
-// The SPI always installs observers, even when apply throws. Only its callback
-// receives the tracking handle. Record a private access on failure so we can
-// trigger that callback and cancel every registration before rethrowing.
-private struct FailedRead: Observable {
+// The SPI hands out its tracking handle only inside the callback. A private
+// mutation lets us cancel all registrations after a failed read or a deinit.
+struct ObservationCancellation: Observable, Sendable {
     private let registrar = ObservationRegistrar()
 
-    init() {
+    func recordAccess() {
         registrar.access(self, keyPath: \.self)
     }
 

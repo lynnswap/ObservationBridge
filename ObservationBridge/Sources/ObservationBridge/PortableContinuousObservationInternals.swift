@@ -18,7 +18,7 @@ final class ObservationScopeSlot: Sendable {
         var pending: PendingEvent?
         var generation: UInt64 = 0
         var continuation: CheckedContinuation<Bool, Never>?
-        var cancelNative: (@Sendable () -> Void)?
+        var cancelCurrent: (@Sendable () -> Void)?
     }
 
     let delivery: ObservationDelivery
@@ -34,7 +34,10 @@ final class ObservationScopeSlot: Sendable {
             // either cancels it. Once we consume a pass, a late notification
             // must not start another registration for those same reads.
             guard state.generation == generation else { return nil }
-            guard !state.cancelled || state.pending != nil else { return nil }
+            guard !state.cancelled else { return nil }
+            // A writer can still be returning from willSet after another
+            // writer has completed the registration. Preserve that final event.
+            if let pending = state.pending, pending.kind != .willSet { return nil }
             state.pending = PendingEvent(kind: kind, keyPath: keyPath)
             defer { state.continuation = nil }
             return state.continuation
@@ -49,12 +52,12 @@ final class ObservationScopeSlot: Sendable {
     }
 
     func cancel() {
-        let (continuation, cancelNative) = state.withLock { state in
+        let (continuation, cancelCurrent) = state.withLock { state in
             state.cancelled = true
-            return (state.continuation.take(), state.cancelNative.take())
+            return (state.continuation.take(), state.cancelCurrent.take())
         }
         delivery.cancel()
-        cancelNative?()
+        cancelCurrent?()
         continuation?.resume(returning: false)
     }
 
@@ -114,11 +117,13 @@ final class ObservationScopeSlot: Sendable {
             token = withContinuousObservation(options: options.native) { [self] event in
                 isolation.assertIsolated()
                 if event.kind == .initial {
-                    let (pending, cancelled) = state.withLock { state in
+                    let (pending, cancelled, retire) = state.withLock { state in
                         state.generation &+= 1
-                        if !state.cancelled { state.cancelNative = native.cancel }
-                        return (state.pending.take(), state.cancelled)
+                        let retire = state.cancelCurrent.take()
+                        if !state.cancelled { state.cancelCurrent = native.cancel }
+                        return (state.pending.take(), state.cancelled, retire)
                     }
+                    retire?()
                     if cancelled { event.cancel() }
                     if let pending {
                         callback(PortableObservationTracking.Event(
@@ -150,10 +155,11 @@ final class ObservationScopeSlot: Sendable {
         options: PortableObservationTracking.Options,
         runtime: ObservationRuntime?
     ) throws {
-        let (pending, cancelled, generation) = state.withLock { state in
+        let (pending, cancelled, generation, retire) = state.withLock { state in
             state.generation &+= 1
-            return (state.pending.take(), state.cancelled, state.generation)
+            return (state.pending.take(), state.cancelled, state.generation, state.cancelCurrent.take())
         }
+        retire?()
         guard !cancelled || pending != nil else { return }
         let event = PortableObservationTracking.Event(
             kind: pending?.kind ?? .initial, keyPath: pending?.keyPath, slot: self
@@ -163,19 +169,36 @@ final class ObservationScopeSlot: Sendable {
         } else {
             let track = try runtime?.makeTrackingOperation(slot: self, generation: generation)
             try callback(event, tracking: { read in
-                func register() throws {
-                    if let track { try track(read) } else { read() }
-                }
                 if #available(anyAppleOS 27.0, *), options.contains(.deinit) {
-                    // The SPI exposes the changed key path, but only native tracking
-                    // observes deinitialization. Nest the reads so apply runs once.
-                    try Observation.withObservationTracking(options: options.native, register) { [weak self] event in
+                    // A deinit can leave mutation observers installed on other
+                    // objects. Track a private access in both registrations so
+                    // the next pass can retire them together.
+                    let cancellation = track.map { _ in ObservationCancellation() }
+                    try Observation.withObservationTracking(options: options.native) {
+                        if let track {
+                            try track {
+                                cancellation?.recordAccess()
+                                read()
+                            }
+                        } else {
+                            read()
+                        }
+                    } onChange: { [weak self] event in
                         if event.kind == .deinit {
                             self?.emitChange(kind: .deinit, keyPath: nil, generation: generation)
                         }
                     }
+                    if let cancellation {
+                        let cancelled = state.withLock { state in
+                            if !state.cancelled { state.cancelCurrent = cancellation.cancel }
+                            return state.cancelled
+                        }
+                        if cancelled { cancellation.cancel() }
+                    }
+                } else if let track {
+                    try track(read)
                 } else {
-                    try register()
+                    read()
                 }
             })
         }

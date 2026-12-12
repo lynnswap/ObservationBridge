@@ -117,18 +117,41 @@ final class ObservationOptionsTests {
         #expect(kinds.withLock { $0 } == [.willSet])
     }
 
+    private struct Lookup: Observable {
+        let registrar = ObservationRegistrar()
+
+        subscript(_ key: NSObject) -> Int {
+            registrar.access(self, keyPath: \Self.[key])
+            return 0
+        }
+    }
+
+    @available(anyAppleOS 27.0, *)
+    @Test
+    func deinitReleasesEarlierMutationRegistrationsOnSurvivingObjects() async {
+        let lookup = Lookup()
+        let trackedKey = WeakBox<NSObject>()
+        let child = WeakChildProbeModelBox()
+        var owner: ChildProbeModel? = ChildProbeModel(value: 1)
+        child.value = owner
+        let token = withPortableContinuousObservation(options: [.didSet, .deinit]) { event in
+            if event.kind == .initial {
+                let key = NSObject()
+                trackedKey.value = key
+                _ = lookup[key]
+                _ = child.value?.value
+            }
+        }
+        #expect(trackedKey.value != nil)
+        withExtendedLifetime(owner) {}
+        owner = nil
+        #expect(await waitUntilCondition { trackedKey.value == nil })
+        token.cancel()
+    }
+
     @Test
     func throwingApplyPreservesFailureAndDoesNotObserveChanges() {
         enum Failure: Error { case failed }
-        struct Lookup: Observable {
-            let registrar = ObservationRegistrar()
-
-            subscript(_ key: NSObject) -> Int {
-                registrar.access(self, keyPath: \Self.[key])
-                return 0
-            }
-        }
-
         let model = CounterModel()
         let lookup = Lookup()
         weak var trackedKey: NSObject?
