@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import Synchronization
 
@@ -163,7 +164,7 @@ final class OneShotTracking: Sendable {
 }
 
 // The SPI supplies its handle only to callbacks. This private dependency
-// lets us retrieve it synchronously or cancel immediately after a failed read.
+// lets us cancel a retired registration or a failed read.
 struct ObservationCancellation: Observable, Sendable {
     private let registrar = ObservationRegistrar()
 
@@ -171,12 +172,17 @@ struct ObservationCancellation: Observable, Sendable {
         registrar.access(self, keyPath: \.self)
     }
 
-    func willSet() {
-        registrar.willSet(self, keyPath: \.self)
-    }
+    private subscript(_ key: NSObject) -> Void { () }
 
-    func didSet() {
-        registrar.didSet(self, keyPath: \.self)
+    static func unenclosed() -> Self? {
+        // Nested reads are merged into the enclosing access list. An active
+        // list retains the subscript argument. In that case avoid adding a
+        // cancellation signal that could invalidate the enclosing observer.
+        // Like native tracking, the weak observer detaches on the next write.
+        let probe = Self()
+        var key = NSObject()
+        probe.registrar.access(probe, keyPath: \Self.[key])
+        return isKnownUniquelyReferenced(&key) ? Self() : nil
     }
 
     func cancel() {

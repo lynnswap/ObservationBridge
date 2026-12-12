@@ -136,7 +136,7 @@ final class ObservationOptionsTests {
             dependency.recordAccess()
             if event.kind == .didSet { changed.withLock { $0 = true } }
         }
-        dependency.didSet()
+        dependency.cancel()
         #expect(await waitUntilCondition { changed.withLock { $0 } })
         token.cancel()
     }

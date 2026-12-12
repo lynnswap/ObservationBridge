@@ -19,6 +19,16 @@ final class ObservationScopeSlot: Sendable {
         var generation: UInt64 = 0
         var continuation: CheckedContinuation<Bool, Never>?
         var cancelCurrent: (@Sendable () -> Void)?
+        var cancelWillSetReads: (@Sendable () -> Void)?
+
+        mutating func takeCancellation() -> (@Sendable () -> Void)? {
+            let first = cancelCurrent.take()
+            guard let additional = cancelWillSetReads.take() else { return first }
+            return {
+                first?()
+                additional()
+            }
+        }
     }
 
     let delivery: ObservationDelivery
@@ -46,12 +56,16 @@ final class ObservationScopeSlot: Sendable {
     }
 
     func installCancellation(for generation: UInt64, cancel: @escaping @Sendable () -> Void) {
-        let retired = state.withLock { state in
-            guard !state.cancelled, generation == state.generation else { return true }
-            state.cancelCurrent = cancel
-            return false
+        let retire = state.withLock { state -> (@Sendable () -> Void)? in
+            guard !state.cancelled, generation == state.generation else { return cancel }
+            if state.cancelCurrent == nil {
+                state.cancelCurrent = cancel
+                return nil
+            }
+            defer { state.cancelWillSetReads = cancel }
+            return state.cancelWillSetReads
         }
-        if retired { cancel() }
+        retire?()
     }
 
     func fail(_ error: any Error) {
@@ -63,7 +77,7 @@ final class ObservationScopeSlot: Sendable {
     func cancel() {
         let (continuation, cancelCurrent) = state.withLock { state in
             state.cancelled = true
-            return (state.continuation.take(), state.cancelCurrent.take())
+            return (state.continuation.take(), state.takeCancellation())
         }
         delivery.cancel()
         cancelCurrent?()
@@ -84,10 +98,9 @@ final class ObservationScopeSlot: Sendable {
             // With both notifications the original registration is still
             // listening for didSet. Keep it until the write has completed,
             // including when the writer finishes during this callback.
-            if options.contains([.willSet, .didSet]), let pending = takeWillSet() {
-                callback(PortableObservationTracking.Event(
-                    kind: pending.kind, keyPath: pending.keyPath, slot: self
-                ))
+            if options.contains([.willSet, .didSet]), let (pending, generation) = takeWillSet() {
+                let event = PortableObservationTracking.Event(kind: pending.kind, keyPath: pending.keyPath, slot: self)
+                try track(event, callback: callback, options: options, runtime: runtime, generation: generation)
                 continue
             }
             if #available(anyAppleOS 27.0, *), delivery.isActive {
@@ -98,10 +111,11 @@ final class ObservationScopeSlot: Sendable {
         }
     }
 
-    private func takeWillSet() -> PendingEvent? {
+    private func takeWillSet() -> (PendingEvent, UInt64)? {
         state.withLock { state in
-            guard state.pending?.kind == .willSet else { return nil }
-            return state.pending.take()
+            guard let pending = state.pending, pending.kind == .willSet else { return nil }
+            state.pending = nil
+            return (pending, state.generation)
         }
     }
 
@@ -128,7 +142,7 @@ final class ObservationScopeSlot: Sendable {
                 if event.kind == .initial {
                     let (pending, cancelled, retire) = state.withLock { state in
                         state.generation &+= 1
-                        let retire = state.cancelCurrent.take()
+                        let retire = state.takeCancellation()
                         if !state.cancelled { state.cancelCurrent = native.cancel }
                         return (state.pending.take(), state.cancelled, retire)
                     }
@@ -166,14 +180,24 @@ final class ObservationScopeSlot: Sendable {
     ) throws {
         let (pending, cancelled, generation, retire) = state.withLock { state in
             state.generation &+= 1
-            return (state.pending.take(), state.cancelled, state.generation, state.cancelCurrent.take())
+            return (state.pending.take(), state.cancelled, state.generation, state.takeCancellation())
         }
         retire?()
         guard !cancelled || pending != nil else { return }
         let event = PortableObservationTracking.Event(
             kind: pending?.kind ?? .initial, keyPath: pending?.keyPath, slot: self
         )
-        if cancelled {
+        try track(event, callback: callback, options: options, runtime: runtime, generation: generation)
+    }
+
+    private func track(
+        _ event: borrowing PortableObservationTracking.Event,
+        callback: ObservationCallback,
+        options: PortableObservationTracking.Options,
+        runtime: ObservationRuntime?,
+        generation: UInt64
+    ) throws {
+        if !delivery.isActive {
             callback(event)
         } else {
             let track = try runtime?.makeTrackingOperation(slot: self, generation: generation)
