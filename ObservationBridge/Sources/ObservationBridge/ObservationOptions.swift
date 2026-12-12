@@ -25,7 +25,7 @@ extension PortableObservationTracking {
         /// Creates observation options from a raw value.
         ///
         /// An empty set requests no notifications. A continuous observation
-        /// still schedules its initial pass.
+        /// still runs its initial pass.
         ///
         /// - Parameter rawValue: The bit mask representing the selected event options.
         public init(rawValue: UInt8) {

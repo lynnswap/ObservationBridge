@@ -117,18 +117,121 @@ final class ObservationOptionsTests {
         #expect(kinds.withLock { $0 } == [.willSet])
     }
 
+    private struct Lookup: Observable {
+        let registrar = ObservationRegistrar()
+
+        subscript(_ key: NSObject) -> Int {
+            registrar.access(self, keyPath: \Self.[key])
+            return 0
+        }
+    }
+
+    @Test
+    func releasingAKeyDuringCancellationCanTriggerAnotherObservation() async {
+        final class Key: NSObject {
+            let model: CounterModel
+            init(model: CounterModel) { self.model = model }
+            deinit { model.value += 1 }
+        }
+        let lookup = Lookup()
+        let model = CounterModel()
+        let rendered = Mutex(-1)
+        let observer = withPortableContinuousObservation { _ in rendered.withLock { $0 = model.value } }
+        let token = withPortableContinuousObservation { _ in _ = lookup[Key(model: model)] }
+        let values = await observer.values { rendered.withLock { $0 } }
+        token.cancel()
+        #expect(model.value == 1)
+        #expect(await values.waitUntilValue(1))
+        observer.cancel()
+    }
+
+    @available(anyAppleOS 27.0, *)
+    @MainActor
+    @Test
+    func replacingWillSetReadsStopsTrackingThePreviousChild() async {
+        let model = CounterModel()
+        let registrar = ObservationRegistrar()
+        let child = WeakChildProbeModelBox()
+        var owner: ChildProbeModel? = ChildProbeModel(value: 1)
+        child.value = owner
+        let rendered = Mutex<[PortableObservationTracking.Event.Kind]>([])
+        let token = withPortableContinuousObservation(options: [.willSet, .didSet, .deinit]) { event in
+            registrar.access(model, keyPath: \CounterModel.value)
+            registrar.access(model, keyPath: \CounterModel.secondaryValue)
+            if event.kind == .willSet, event.matches(\CounterModel.value) { _ = child.value?.value }
+            rendered.withLock { $0.append(event.kind) }
+        }
+        let passes = await token.values { rendered.withLock { $0 } }
+        registrar.willSet(model, keyPath: \CounterModel.value)
+        #expect(await passes.waitUntilValue([.initial, .willSet]))
+        registrar.willSet(model, keyPath: \CounterModel.secondaryValue)
+        #expect(await passes.waitUntilValue([.initial, .willSet, .willSet]))
+        withExtendedLifetime(owner) {}
+        owner = nil
+        registrar.didSet(model, keyPath: \CounterModel.secondaryValue)
+        registrar.didSet(model, keyPath: \CounterModel.value)
+        #expect(await passes.waitUntilValue([.initial, .willSet, .willSet, .didSet]))
+        token.cancel()
+    }
+
+    @Test
+    func cancellingBeforeAnyChangeReleasesTrackedKeys() {
+        let lookup = Lookup()
+        let trackedKey = WeakBox<NSObject>()
+        let token = withPortableContinuousObservation { _ in
+            let key = NSObject()
+            trackedKey.value = key
+            _ = lookup[key]
+        }
+        #expect(trackedKey.value != nil)
+        token.cancel()
+        #expect(trackedKey.value == nil)
+    }
+
+    @available(anyAppleOS 27.0, *)
+    @Test
+    func cancellingNestedObservationDoesNotInvalidateOuterReads() {
+        let model = CounterModel()
+        let didChange = Mutex(false)
+        let inner = withObservationTracking {
+            withPortableContinuousObservation(options: [.didSet, .deinit]) { _ in
+                _ = model.value
+            }
+        } onChange: {
+            didChange.withLock { $0 = true }
+        }
+        inner.cancel()
+        #expect(!didChange.withLock { $0 })
+        model.value = 1
+        #expect(didChange.withLock { $0 })
+    }
+
+    @available(anyAppleOS 27.0, *)
+    @Test
+    func deinitReleasesEarlierMutationRegistrationsOnSurvivingObjects() async {
+        let lookup = Lookup()
+        let trackedKey = WeakBox<NSObject>()
+        let child = WeakChildProbeModelBox()
+        var owner: ChildProbeModel? = ChildProbeModel(value: 1)
+        child.value = owner
+        let token = withPortableContinuousObservation(options: [.didSet, .deinit]) { event in
+            if event.kind == .initial {
+                let key = NSObject()
+                trackedKey.value = key
+                _ = lookup[key]
+                _ = child.value?.value
+            }
+        }
+        #expect(trackedKey.value != nil)
+        withExtendedLifetime(owner) {}
+        owner = nil
+        #expect(await waitUntilCondition { trackedKey.value == nil })
+        token.cancel()
+    }
+
     @Test
     func throwingApplyPreservesFailureAndDoesNotObserveChanges() {
         enum Failure: Error { case failed }
-        struct Lookup: Observable {
-            let registrar = ObservationRegistrar()
-
-            subscript(_ key: NSObject) -> Int {
-                registrar.access(self, keyPath: \Self.[key])
-                return 0
-            }
-        }
-
         let model = CounterModel()
         let lookup = Lookup()
         weak var trackedKey: NSObject?

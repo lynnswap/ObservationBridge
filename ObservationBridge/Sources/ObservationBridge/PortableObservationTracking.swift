@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import Synchronization
 
@@ -82,7 +83,7 @@ func trackOnce<Value: ~Copyable, Failure: Error>(
     // The SPI accepts only nonthrowing bodies with copyable results. Keep the
     // actual result on the caller's stack and pass Void through the SPI.
     var result: Swift.Result<Value, Failure>?
-    var failedRead: FailedRead?
+    var failedRead: ObservationCancellation?
     let tracking = OneShotTracking()
     tracking.install {
         let track = try makeTrackingOperation(tracking.notify)
@@ -92,7 +93,8 @@ func trackOnce<Value: ~Copyable, Failure: Error>(
                 result = .success(value)
             case .failure(let error):
                 result = .failure(error)
-                failedRead = FailedRead()
+                failedRead = ObservationCancellation()
+                failedRead?.recordAccess()
             }
         }
         return failedRead == nil ? onChange : nil
@@ -161,14 +163,26 @@ final class OneShotTracking: Sendable {
     }
 }
 
-// The SPI always installs observers, even when apply throws. Only its callback
-// receives the tracking handle. Record a private access on failure so we can
-// trigger that callback and cancel every registration before rethrowing.
-private struct FailedRead: Observable {
+// The SPI supplies its handle only to callbacks. This private dependency
+// lets us cancel a retired registration or a failed read.
+struct ObservationCancellation: Observable, Sendable {
     private let registrar = ObservationRegistrar()
 
-    init() {
+    func recordAccess() {
         registrar.access(self, keyPath: \.self)
+    }
+
+    private subscript(_ key: NSObject) -> Void { () }
+
+    static func unenclosed() -> Self? {
+        // Nested reads are merged into the enclosing access list. An active
+        // list retains the subscript argument. In that case avoid adding a
+        // cancellation signal that could invalidate the enclosing observer.
+        // Like native tracking, the weak observer detaches on the next write.
+        let probe = Self()
+        var key = NSObject()
+        probe.registrar.access(probe, keyPath: \Self.[key])
+        return isKnownUniquelyReferenced(&key) ? Self() : nil
     }
 
     func cancel() {

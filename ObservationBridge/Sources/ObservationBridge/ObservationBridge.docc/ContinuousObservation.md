@@ -2,14 +2,16 @@
 
 Track observable values and choose which changes trigger your callback.
 
-Create an observation with `withPortableContinuousObservation(options:apply:)`.
+Create an observation with `withPortableContinuousObservation(options:apply:_:)`.
 Swift infers the callback's isolation as it does for the native
 `withContinuousObservation`. In a custom actor, capture the isolated actor
 when the callback needs to run on it. The returned `PortableObservationTracking.Token`
 keeps the observation alive.
 
-OS 27 and later use Swift's `withContinuousObservation` directly. Earlier
-systems use private Observation APIs through ABIBridge.
+Continuous observation registers mutations through ABIBridge on every OS.
+On OS 27 and later, Swift's native API supplies deinitialization events.
+After the first change, Swift's native continuous observation tracks
+subsequent updates.
 
 ```swift
 import ObservationBridge
@@ -47,10 +49,13 @@ changed key path, not as the only guard for correctness.
 
 ## Events
 
-The initial pass runs asynchronously. On the same actor, the callback runs
-after the caller yields. Changes made before that pass appear in its reads
-and do not trigger separate callbacks. Keep the token alive even if you only
-want the initial pass.
+The first pass runs before the function returns on the caller's actor.
+A write immediately after registration can trigger the next pass. If the
+callback explicitly requests another actor, the first pass starts on that
+actor asynchronously.
+
+You can read non-Sendable values isolated to the callback's actor. When
+recording samples, return a Sendable value such as the text of a label.
 
 For the native behavior used as the compatibility reference, see
 [Continuous Observation Compatibility Investigation](https://github.com/lynnswap/ObservationBridge/blob/main/Docs/ContinuousObservationCompatibility.md).
@@ -76,7 +81,7 @@ let token = withPortableContinuousObservation(options: .didSet) { event in
 ```
 
 Choose the events that trigger later passes with
-`PortableObservationTracking.Options`. Pass `.didSet` to observe completed mutations.
+`PortableObservationTracking.Options`. The default is `.didSet`.
 
 | Option | When the runner wakes |
 | --- | --- |
@@ -92,13 +97,12 @@ If the actor resumes between notifications, it can observe `.willSet` as well.
 Do not store `PortableObservationTracking.Event`. Save `event.kind` if later code needs the
 reason for the pass.
 
-The token is noncopyable. Calling `token.cancel()` consumes a local token.
-If you store the token in an optional property, assign `nil` to stop observing.
-Replacing that property also ends the previous observation.
+Token copies share the same observation. Calling `cancel()` on any copy
+stops observation for all copies. You can call it more than once and still
+inspect `isActive` or `error`. Releasing the last copy also stops observation.
 
-`event.cancel()` stops the observation from inside the callback. Cancelling
-the token before the initial pass starts can suppress it. If a change has
-already woken the runner, the callback can run once more after cancellation.
+Call `event.cancel()` inside a callback to stop tracking. A change that has
+already woken the runner can produce one last callback after cancellation.
 
 `event.matches(_:)` compares the triggering key path exactly. For instance,
 two synchronous mutations can produce a single callback that sees both new
@@ -107,16 +111,15 @@ deinitialization events have no triggering key path.
 
 ## Failures
 
-On earlier systems, continuous observation prepares the private entry points
-it needs on a worker. An empty option set requires no lookup. You can call
-`try await PortableObservationTracking.prepare()` to prepare all three mutation
-combinations ahead of time. On OS 27 and later it returns immediately.
+Registration resolves the required mutation tracking entry points
+synchronously. An empty option set requires no lookup. You can call
+`try await PortableObservationTracking.prepare()` to prepare all three
+mutation combinations on a worker ahead of time.
 
 If lookup fails, debug builds stop at an assertion during either explicit
 preparation or automatic setup. In release builds, `prepare()` throws the
 lookup error and automatic setup reports it through `token.error`.
 
-The start call returns a token before asynchronous setup completes. When
-setup or tracking reports an error, the observation stops, its recorders
+When setup or tracking reports an error, the observation stops, its recorders
 finish, and `token.error` contains the first failure. Normal cancellation
 leaves it unset.

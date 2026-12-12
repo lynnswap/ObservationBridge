@@ -3,89 +3,59 @@ import Foundation
 import Observation
 import Synchronization
 
-/// Schedules an initial tracking pass and observes the properties read by each pass.
+/// Tracks the properties read by each callback and observes subsequent changes.
 ///
-/// The callback runs on its own actor. Changes before the initial pass are visible
-/// to that pass. Later changes can coalesce before the actor resumes.
+/// The first pass runs before this function returns when the callback can run
+/// in the caller's isolation. A callback explicitly isolated to a different
+/// actor starts asynchronously on that actor. Later changes can coalesce.
 /// See <doc:ContinuousObservation> for event timing and key-path matching.
 ///
 /// - Parameters:
-///   - options: The subsequent events to deliver. An empty set requests only
-///     the initial pass.
-///   - apply: The tracking callback. Read the properties you want to keep
-///     observing on every pass, including the initial pass.
-/// - Returns: A noncopyable token that keeps the observation alive. On earlier
-///   systems, lookup failures trigger an assertion in debug builds. In release
-///   builds, preparation and tracking failures stop observation and set `token.error`.
+///   - options: Notifications to observe. Defaults to `.didSet`. An empty set
+///     requests only the initial pass.
+///   - apply: Read the properties to track on every pass, including the first.
+///   - currentIsolation: The caller's actor, inferred by default.
+/// - Returns: A token that keeps the observation alive. Mutation tracking
+///   resolves private APIs synchronously. Lookup failures trigger an assertion
+///   in debug builds and set `token.error` in release builds.
 public func withPortableContinuousObservation(
-    options: PortableObservationTracking.Options,
-    @_inheritActorContext apply: @escaping @isolated(any) @Sendable (borrowing PortableObservationTracking.Event) -> Void
+    options: PortableObservationTracking.Options = .didSet,
+    @_inheritActorContext apply: @escaping @isolated(any) @Sendable (borrowing PortableObservationTracking.Event) -> Void,
+    _ currentIsolation: isolated (any Actor)? = #isolation
 ) -> PortableObservationTracking.Token {
-    if #available(anyAppleOS 27.0, *) {
-        let observation = NativeContinuousObservation()
-        // Native tracking is installed synchronously after the callback returns.
-        // A dedicated actor gives nonisolated callbacks the same ordering point
-        // for sampling, without binding them to the caller's actor.
-        let isolation = apply.isolation ?? observation
-        let callback = ObservationCallback(apply, trackingIsolation: isolation)
-        Task.detached {
-            await observation.start(options: options, callback: callback, isolation: isolation)
-        }
-        let delivery = callback.delivery
-        return PortableObservationTracking.Token(delivery: delivery) {
-            observation.cancel()
-            delivery.cancel()
-        }
-    }
-
-    let callback = ObservationCallback(apply)
+    // A nonisolated callback can start inline without retaining the caller's
+    // actor in the task that waits for future changes.
+    let isolation = apply.isolation ?? ObservationExecutor()
+    let callback = ObservationCallback(apply, trackingIsolation: isolation)
     let slot = ObservationScopeSlot(delivery: callback.delivery)
-    Task.detached {
-        do {
-            let tracking: ObservationRuntime?
-            if let mode = ObservationRuntime.Mode(options) {
-                tracking = try await ABIRuntime.shared.prepare { try ObservationRuntime(mode, using: $0) }
-            } else {
-                tracking = nil
-            }
-            try await slot.run(isolation: apply.isolation, callback: callback, tracking: tracking)
-        } catch {
-            slot.fail(error)
+    let token = PortableObservationTracking.Token(delivery: callback.delivery) { slot.cancel() }
+    do {
+        let runtime = try ObservationRuntime.Mode(options).map { try ObservationRuntime($0, using: .shared) }
+        let startsInline = apply.isolation == nil || ObjectIdentifier(isolation) == currentIsolation.map(ObjectIdentifier.init)
+        if startsInline {
+            try slot.deliver(callback, options: options, runtime: runtime)
         }
-    }
-    return PortableObservationTracking.Token(delivery: callback.delivery) { slot.cancel() }
-}
-
-@available(anyAppleOS 27.0, *)
-private actor NativeContinuousObservation {
-    private struct State: ~Copyable {
-        var token: ObservationTracking.Token?
-        var cancelled = false
-    }
-
-    private nonisolated let state = Mutex(State())
-
-    func start(
-        options: PortableObservationTracking.Options,
-        callback: ObservationCallback,
-        isolation: isolated any Actor
-    ) {
-        state.withLock { state in
-            guard !state.cancelled else { return }
-            state.token = withContinuousObservation(options: options.native) { event in
-                isolation.assertIsolated()
-                PortableObservationTracking.Event.deliver(event, delivery: callback.delivery, to: callback.callAsFunction)
+        if slot.delivery.isActive {
+            Task.detached {
+                do {
+                    try await slot.run(
+                        isolation: isolation, callback: callback, options: options,
+                        runtime: runtime, started: startsInline
+                    )
+                } catch {
+                    slot.fail(error)
+                }
             }
         }
+    } catch {
+        slot.fail(error)
     }
-
-    nonisolated func cancel() {
-        state.withLock { state in
-            state.cancelled = true
-            state.token = nil
-        }
-    }
+    return token
 }
+
+// Native observation installs its reads after apply returns. Serialize sampling
+// with that installation even when the client has no actor of its own.
+private actor ObservationExecutor {}
 
 extension PortableObservationTracking {
     /// A failure starting or running a portable observation.
@@ -94,14 +64,13 @@ extension PortableObservationTracking {
         case cancellationFailed(operation: any Swift.Error, cancellation: any Swift.Error)
     }
 
-    /// Prepares the private Observation entry points used on earlier systems.
+    /// Prepares the private Observation entry points used for mutation tracking.
     ///
     /// Preparation is optional. Call this before the first synchronous read to
-    /// move initial lookup off the calling thread. Continuous observation already
-    /// performs lookup on a worker. On OS 27 and later, this returns immediately.
+    /// move initial lookup off the calling thread. Continuous observation uses
+    /// these entry points on every OS.
     /// Lookup failures trigger an assertion in debug builds and throw in release builds.
     public static func prepare() async throws {
-        if #available(anyAppleOS 27.0, *) { return }
         try await ABIRuntime.shared.prepare { runtime in
             for mode in ObservationRuntime.Mode.allCases {
                 _ = try ObservationRuntime(mode, using: runtime)
@@ -209,23 +178,33 @@ struct ObservationRuntime: Sendable {
     typealias Operation = (() -> Void) throws -> Void
     typealias ChangeHandler = @Sendable (Change) -> Void
 
-    func makeTrackingOperation(slot: ObservationScopeSlot) throws -> Operation {
-        try makeTrackingOperation { [weak slot] change in
+    func makeTrackingOperation(
+        slot: ObservationScopeSlot,
+        registration: ObservationScopeSlot.Registration
+    ) throws -> Operation {
+        try makeTrackingOperation { [weak slot, weak registration] change in
+            guard let slot, let registration, slot.isCurrent(registration) else {
+                do {
+                    try change.cancel()
+                } catch {
+                    slot?.fail(error)
+                }
+                return
+            }
             let keyPath: AnyKeyPath?
             do {
                 keyPath = try change.changedKeyPath()
             } catch {
-                let failure = change.cancelAfterFailure(error)
-                slot?.fail(failure)
+                slot.fail(change.cancelAfterFailure(error))
                 return
             }
 
             do {
                 // A different actor can start the next pass as soon as we resume it.
                 if change.isFinal { try change.cancel() }
-                slot?.emitChange(kind: change.kind, keyPath: keyPath)
+                slot.emitChange(kind: change.kind, keyPath: keyPath, registration: registration)
             } catch {
-                slot?.fail(error)
+                slot.fail(error)
             }
         }
     }

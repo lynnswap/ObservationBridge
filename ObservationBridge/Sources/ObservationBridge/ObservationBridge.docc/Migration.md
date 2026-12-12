@@ -4,7 +4,19 @@ Update existing integrations when upgrading ObservationBridge.
 
 Use the notes for the version you are upgrading to.
 
-## Unreleased
+## v0.17.0
+
+- Continuous observation once again runs the initial callback and registers
+  its reads before returning on the caller's actor. Remove duplicate initial
+  renders. A callback isolated to another actor starts there asynchronously.
+- Omit `options` for `.didSet`. A token can be copied, stored in a collection,
+  and cancelled repeatedly. Call `cancel()` on any copy to stop all copies.
+- Mutation tracking now resolves private Observation APIs synchronously on
+  all OS versions. Use `try await PortableObservationTracking.prepare()` to
+  warm up the runtime before the first observation. One-shot tracking is
+  unchanged.
+
+## v0.16.0
 
 ObservationBridge now requires Swift 6.4 and watchOS 27 for ABIBridge 0.21.
 Other deployment targets are unchanged.

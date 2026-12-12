@@ -91,8 +91,8 @@ private enum WaiterRegistrationHooks {
     }
 
     static func waitForCount(_ expectedCount: Int) throws {
-        // OS 27 manages its own waiting task outside the backport.
-        if #available(anyAppleOS 27.0, *) { return }
+        // On OS 27 the first change hands this MainActor callback to Swift.
+        if #available(anyAppleOS 27.0, *), expectedCount > 1 { return }
         let didReachCount = ObservationBridgeBenchmarkWaiterRegistrationHooksWaitForCount(
             UInt64(expectedCount),
             timeoutNanoseconds
