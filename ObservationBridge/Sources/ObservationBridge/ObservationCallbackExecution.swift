@@ -15,13 +15,30 @@ final class ObservationCallback: Sendable {
         delivery.finish()
     }
 
+    func callAsFunction(_ event: borrowing PortableObservationTracking.Event) {
+        self(event, tracking: { $0() })
+    }
+
     // Both runners enter apply.isolation before starting a synchronous tracking pass.
     @diagnose(ConversionFromIsolatedAnyToSynchronous, as: ignored, reason: "swiftlang/swift#89361")
-    func callAsFunction(_ event: borrowing PortableObservationTracking.Event) {
+    func callAsFunction(
+        _ event: borrowing PortableObservationTracking.Event,
+        tracking: (() -> Void) throws -> Void
+    ) rethrows {
         apply.isolation?.assertIsolated()
         let body = apply as @Sendable (borrowing PortableObservationTracking.Event) -> Void
-        guard delivery.beginDelivery() else { return }
-        body(event)
-        completions.enqueue(delivery.endDelivery())
+        var delivered = false
+        func run() {
+            guard delivery.beginDelivery() else { return }
+            body(event)
+            delivered = true
+        }
+
+        // The backport installs its observers after run returns. A sampler
+        // can wake the next writer on another actor.
+        defer {
+            if delivered { completions.enqueue(delivery.endDelivery()) }
+        }
+        try tracking(run)
     }
 }

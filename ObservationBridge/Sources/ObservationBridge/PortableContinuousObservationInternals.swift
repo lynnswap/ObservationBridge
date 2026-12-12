@@ -70,16 +70,14 @@ final class ObservationScopeSlot: Sendable {
                 guard pending != nil else { return }
             }
 
-            let apply = {
-                callback(PortableObservationTracking.Event(
-                    kind: pending?.kind ?? .initial, keyPath: pending?.keyPath, slot: self
-                ))
-            }
+            let event = PortableObservationTracking.Event(
+                kind: pending?.kind ?? .initial, keyPath: pending?.keyPath, slot: self
+            )
             do {
                 if let track, !cancelled {
-                    try track(apply)
+                    try callback(event, tracking: track)
                 } else {
-                    apply()
+                    callback(event)
                 }
                 #if canImport(_ObservationBridgeBenchmarkSupport)
                 ObservationBridgeBenchmarkObservationScopeWaiterRegistered()
