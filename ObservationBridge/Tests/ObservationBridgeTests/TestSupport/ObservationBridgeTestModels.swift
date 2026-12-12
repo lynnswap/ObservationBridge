@@ -34,6 +34,7 @@ final class ObservationScope: @unchecked Sendable {
         let token = withPortableContinuousObservation(
             options: options,
             apply: { event in
+                currentIsolation?.assertIsolated()
                 pipeline.apply(event: event)
             },
             currentIsolation

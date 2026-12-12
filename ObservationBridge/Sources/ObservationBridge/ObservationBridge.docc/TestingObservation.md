@@ -3,7 +3,9 @@
 Wait for values rendered by an observation callback in tests.
 
 Use `values` in tests to record a sample after each observation callback
-finishes.
+finishes. Run the callback and the mutations on the same actor. Wait for
+the first sample before changing the model so the initial pass has time to
+register its reads.
 
 ```swift
 struct RenderedState: Sendable, Equatable {
@@ -16,6 +18,7 @@ let token = withPortableContinuousObservation { _ in
     saveButton.isEnabled = model.canSave
 }
 
+defer { token.cancel() }
 let rendered = await token.values {
     RenderedState(
         title: titleLabel.text,
@@ -23,6 +26,7 @@ let rendered = await token.values {
     )
 }
 
+try #require(await rendered.waitUntil { _ in true } != nil)
 model.title = "Draft"
 model.canSave = true
 

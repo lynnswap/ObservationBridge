@@ -1,4 +1,4 @@
-// swift-tools-version: 6.3
+// swift-tools-version: 6.4
 
 import PackageDescription
 
@@ -9,7 +9,7 @@ let package = Package(
         .macCatalyst("18.4"),
         .macOS("15.4"),
         .tvOS("18.4"),
-        .watchOS("11.4"),
+        .watchOS("27.0"),
         .visionOS("2.4")
     ],
     products: [
@@ -29,7 +29,7 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/lynnswap/ABIBridge.git", .upToNextMinor(from: "0.20.3")),
+        .package(url: "https://github.com/lynnswap/ABIBridge.git", .upToNextMinor(from: "0.21.0")),
         .package(url: "https://github.com/swiftlang/swift-docc-plugin", from: "1.5.0")
     ],
     targets: [

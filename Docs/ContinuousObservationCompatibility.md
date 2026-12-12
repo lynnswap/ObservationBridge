@@ -1,14 +1,9 @@
 # Continuous Observation Compatibility Investigation
 
-This document records the native `withContinuousObservation` behavior that
-ObservationBridge follows for portable mutation delivery. It is an investigation
-note, not a versioned release contract.
-
-ObservationBridge intentionally differs from native `withContinuousObservation`
-only for the `.initial` pass timing: ObservationBridge delivers `.initial`
-synchronously before `withPortableContinuousObservation` returns. Mutation
-delivery otherwise follows the native continuous API, except for the documented
-OS 27+ liveness fallback.
+ObservationBridge uses the native continuous API on OS 27 and later. Earlier
+systems use the private `withObservationTracking` overloads for `.willSet`,
+`.didSet`, or both. Those overloads lack a registrar deinitialization callback,
+so the `.deinit` option requires OS 27.
 
 ## Investigation Scope
 
@@ -27,37 +22,10 @@ The relevant files are:
 
 ## Initial Pass
 
-The `.initial` pass is the one intentional ObservationBridge compatibility
-difference.
-
-| API | `.initial` timing | Tracking implication |
-| --- | --- | --- |
-| native `withContinuousObservation` | Scheduled by the native runner after the token is created | Observable reads must still happen in the `.initial` callback to arm later mutation tracking |
-| `withPortableContinuousObservation` | Runs synchronously before the function returns | Observable reads in the synchronous `.initial` callback arm later mutation tracking |
-
-This means ObservationBridge keeps the native "initial is a real tracking pass"
-rule, but changes the timing to make UIKit/AppKit binding code immediately render
-the first state.
-
-```mermaid
-sequenceDiagram
-    participant Caller
-    participant Native
-    participant Portable
-    participant Apply
-
-    Caller->>Native: Start native observation
-    Native-->>Caller: return token
-    Native-->>Apply: later initial pass
-
-    Caller->>Portable: Start portable observation
-    Portable->>Apply: synchronous initial pass
-    Portable-->>Caller: return token
-```
-
-If user code returns from `.initial` before reading the observable properties it
-wants to observe, later mutations of those properties are not tracked. That is
-native behavior and should remain true for the portable API.
+Both APIs schedule the initial pass on the callback's actor. On the same
+actor, a write before the caller yields changes what the initial pass reads.
+Only properties read by that pass can trigger the next callback. Releasing
+the token before the pass starts can prevent delivery altogether.
 
 ## Native Continuous Observation Model
 
@@ -115,8 +83,6 @@ initial: value=0 secondary=0 matches(value)=false matches(secondary)=false
 didSet:  value=1 secondary=0 matches(value)=true  matches(secondary)=false
 ```
 
-ObservationBridge matches this after the synchronous `.initial` pass.
-
 ### Single `.willSet`
 
 Native continuous observation delivers a `.willSet` event, but the callback runs
@@ -134,9 +100,8 @@ ObservationBridge delivers `.willSet` with the same post-mutation read behavior.
 Native one-shot `withObservationTracking(options:)` can invoke both will-set and
 did-set callbacks for one mutation. Native `withContinuousObservation` exposes a
 single stored event to the continuous callback. In the observed iOS 27 behavior,
-did-set wins for a normal mutation. ObservationBridge follows that precedence:
-when both `.willSet` and `.didSet` are requested, `.didSet` is the exposed
-continuous pass.
+did-set wins for a normal mutation on the same actor. If the actor resumes
+between notifications, the runner can deliver the will-set event first.
 
 ```text
 initial: value=0 secondary=0 matches(value)=false matches(secondary)=false
@@ -223,27 +188,9 @@ didSet:  value=1  // event.cancel() called here
 ObservationBridge mutation events cancel the portable continuous observation
 when `event.cancel()` is invoked.
 
-## Compatibility Targets
+## Token cancellation
 
-| Scenario | Native continuous behavior | ObservationBridge behavior |
-| --- | --- | --- |
-| `.initial` timing | Native scheduled initial pass | Synchronous initial pass before return |
-| `.initial` dependency reads | Reads in initial arm later tracking | Same |
-| `.didSet` single mutation | One `.didSet`, exact `matches` | Same |
-| `.willSet` single mutation | One `.willSet`, reads latest value | Same |
-| `[.willSet, .didSet]` single mutation | One exposed mutation pass; observed as `.didSet` | Same |
-| Synchronous consecutive `.didSet` mutations | One pass, stored trigger key path | Same |
-| Synchronous consecutive `.willSet` mutations | One pass, stored trigger key path | Same |
-| Synchronous consecutive `[.willSet, .didSet]` mutations | One exposed mutation pass; observed as `.didSet` | Same |
-| Mutation inside callback | No extra pass | Same |
-| `event.cancel()` during mutation pass | Stops later deliveries | Same |
-
-## Implementation Notes
-
-The implementation should preserve exact `matches(_:)` for the stored mutation
-event on the runtime SPI path.
-
-Fallback behavior for missing SPI is a liveness strategy, not the primary
-compatibility model. A fallback may follow native `.initial` timing instead of
-the synchronous portable timing, and may use conservative `matches(_:)` if
-preserving UI updates is more important than exact filtering on that runtime.
+Cancelling the token ends the wait for a new change. If a change has already
+resumed the runner, it can still deliver the pending event. An empty option
+set keeps the callback alive until cancellation even though it receives only
+the initial event.

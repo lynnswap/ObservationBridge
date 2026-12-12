@@ -1,12 +1,13 @@
 # ObservationBridge
 
-Use ObservationBridge to write continuous Observation callbacks with a portable
-`withContinuousObservation`-style API.
+ObservationBridge uses Swift's `withContinuousObservation(options:apply:)` on
+OS 27 and later. On earlier systems it backports `.willSet` and `.didSet` using
+private Observation APIs through ABIBridge. The `.deinit` option requires OS 27.
 
 ## Requirements
 
-- Swift 6.3+
-- iOS 18.4+, Mac Catalyst 18.4+, macOS 15.4+, tvOS 18.4+, watchOS 11.4+, or visionOS 2.4+
+- Swift 6.4+ on arm64 or arm64e
+- iOS 18.4+, Mac Catalyst 18.4+, macOS 15.4+, tvOS 18.4+, watchOS 27+, or visionOS 2.4+
 
 ## Installation
 
@@ -16,8 +17,7 @@ Manager dependency and select the `ObservationBridge` product for your target.
 ## Quick start
 
 Call `bindModel()` when the view is ready. Read observable properties in the
-callback and retain the returned token for as long as you need updates. Runtime
-preparation happens automatically when needed:
+callback and retain the returned token for as long as you need updates.
 
 ```swift
 import Observation
@@ -44,30 +44,17 @@ final class CounterViewController: UIViewController {
 }
 ```
 
-The callback runs initially, then again after the properties it reads change.
-Call `observation?.cancel()` to stop updates. Inspect `observation?.error` if
-startup or subsequent tracking fails.
+The first callback runs asynchronously on the callback's actor. Changes made
+before that pass are reflected in its initial reads. If your view needs content
+before `bindModel()` returns, render the current state explicitly.
 
-You can optionally warm up the runtime during asynchronous application setup:
+Call `observation?.cancel()` to stop observing. A change that already woke the
+observer may still produce one last callback.
 
-```swift
-extension CounterViewController {
-    func prepareAndBindModel() async throws {
-        let preparation = Task.detached {
-            try await PortableObservationTracking.prepare()
-        }
-
-        bindModel()
-        try await preparation.value
-    }
-}
-```
-
-This method runs on `MainActor`, as does `bindModel()`. The observation can start
-before `prepare()` finishes. It reuses completed preparation and joins any
-running runtime work it needs. Synchronous startup can block the caller while
-searching or joining that work; asynchronous `prepare()` performs preparation
-away from `MainActor`.
+On earlier systems the first observation prepares the private APIs it needs
+on a worker. You can warm them up with
+`try await PortableObservationTracking.prepare()`. Check `observation?.error`
+if an observation stops because preparation or tracking failed.
 
 ## Documentation
 

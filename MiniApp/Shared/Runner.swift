@@ -284,7 +284,6 @@ enum Runner {
                     group.addTask {
                         var rng = RunnerRNG(seed: workerSeed)
                         let model = LockedCounterModel()
-                        let observedFlag = Mutex(false)
                         let matchedFlag = Mutex(false)
                         let observation = withPortableContinuousObservation { event in
                             if event.matches(\LockedCounterModel.value) {
@@ -293,14 +292,16 @@ enum Runner {
                             }
 
                             totalObservedCallbacks.withLock { $0 += 1 }
-                            observedFlag.withLock { $0 = true }
                             _ = model.value
                         }
-                        if let error = observation.error {
-                            await failureRecorder.record(String(describing: error))
+                        defer { observation.cancel() }
+                        let initial = await observation.values { true }
+                        guard await initial.waitUntilValue(true) else {
+                            let reason = observation.error.map { String(describing: $0) } ?? "initial observation timed out"
+                            await failureRecorder.record(reason)
                             return
                         }
-                        defer { observation.cancel() }
+                        initial.cancel()
 
                         for iteration in 0..<workerIterations {
                             if Task.isCancelled {
@@ -335,8 +336,8 @@ enum Runner {
                             await Task.yield()
                         }
 
-                        if !observedFlag.withLock({ $0 }) {
-                            await failureRecorder.record("worker=\(workerIndex), observation callback did not run")
+                        if let error = observation.error {
+                            await failureRecorder.record(String(describing: error))
                         }
                         if !matchedFlag.withLock({ $0 }) {
                             await failureRecorder.record("worker=\(workerIndex), observation event did not match value")
