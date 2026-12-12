@@ -127,17 +127,50 @@ final class ObservationOptionsTests {
     }
 
     @Test
-    func aMatchingKeyPathAloneCannotSuppressAChange() async {
-        // Concurrent callbacks share the SPI's last changed key path. Reuse
-        // the signal's path to reproduce the value a racing writer can see.
-        let dependency = ObservationCancellation()
-        let changed = Mutex(false)
-        let token = withPortableContinuousObservation { event in
-            dependency.recordAccess()
-            if event.kind == .didSet { changed.withLock { $0 = true } }
+    func releasingAKeyDuringCancellationCanTriggerAnotherObservation() async {
+        final class Key: NSObject {
+            let model: CounterModel
+            init(model: CounterModel) { self.model = model }
+            deinit { model.value += 1 }
         }
-        dependency.cancel()
-        #expect(await waitUntilCondition { changed.withLock { $0 } })
+        let lookup = Lookup()
+        let model = CounterModel()
+        let rendered = Mutex(-1)
+        let observer = withPortableContinuousObservation { _ in rendered.withLock { $0 = model.value } }
+        let token = withPortableContinuousObservation { _ in _ = lookup[Key(model: model)] }
+        let values = await observer.values { rendered.withLock { $0 } }
+        token.cancel()
+        #expect(model.value == 1)
+        #expect(await values.waitUntilValue(1))
+        observer.cancel()
+    }
+
+    @available(anyAppleOS 27.0, *)
+    @MainActor
+    @Test
+    func replacingWillSetReadsStopsTrackingThePreviousChild() async {
+        let model = CounterModel()
+        let registrar = ObservationRegistrar()
+        let child = WeakChildProbeModelBox()
+        var owner: ChildProbeModel? = ChildProbeModel(value: 1)
+        child.value = owner
+        let rendered = Mutex<[PortableObservationTracking.Event.Kind]>([])
+        let token = withPortableContinuousObservation(options: [.willSet, .didSet, .deinit]) { event in
+            registrar.access(model, keyPath: \CounterModel.value)
+            registrar.access(model, keyPath: \CounterModel.secondaryValue)
+            if event.kind == .willSet, event.matches(\CounterModel.value) { _ = child.value?.value }
+            rendered.withLock { $0.append(event.kind) }
+        }
+        let passes = await token.values { rendered.withLock { $0 } }
+        registrar.willSet(model, keyPath: \CounterModel.value)
+        #expect(await passes.waitUntilValue([.initial, .willSet]))
+        registrar.willSet(model, keyPath: \CounterModel.secondaryValue)
+        #expect(await passes.waitUntilValue([.initial, .willSet, .willSet]))
+        withExtendedLifetime(owner) {}
+        owner = nil
+        registrar.didSet(model, keyPath: \CounterModel.secondaryValue)
+        registrar.didSet(model, keyPath: \CounterModel.value)
+        #expect(await passes.waitUntilValue([.initial, .willSet, .willSet, .didSet]))
         token.cancel()
     }
 

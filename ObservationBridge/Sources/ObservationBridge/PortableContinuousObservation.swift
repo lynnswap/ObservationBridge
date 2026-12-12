@@ -178,11 +178,12 @@ struct ObservationRuntime: Sendable {
     typealias Operation = (() -> Void) throws -> Void
     typealias ChangeHandler = @Sendable (Change) -> Void
 
-    @TaskLocal private static var retiring = false
-
-    func makeTrackingOperation(slot: ObservationScopeSlot, generation: UInt64) throws -> Operation {
-        let register = try makeTrackingOperation { [weak slot] change in
-            if Self.retiring {
+    func makeTrackingOperation(
+        slot: ObservationScopeSlot,
+        registration: ObservationScopeSlot.Registration
+    ) throws -> Operation {
+        try makeTrackingOperation { [weak slot, weak registration] change in
+            guard let slot, let registration, slot.isCurrent(registration) else {
                 do {
                     try change.cancel()
                 } catch {
@@ -194,33 +195,16 @@ struct ObservationRuntime: Sendable {
             do {
                 keyPath = try change.changedKeyPath()
             } catch {
-                let failure = change.cancelAfterFailure(error)
-                slot?.fail(failure)
+                slot.fail(change.cancelAfterFailure(error))
                 return
             }
 
             do {
                 // A different actor can start the next pass as soon as we resume it.
-                if change.isFinal || slot == nil { try change.cancel() }
-                slot?.emitChange(kind: change.kind, keyPath: keyPath, generation: generation)
+                if change.isFinal { try change.cancel() }
+                slot.emitChange(kind: change.kind, keyPath: keyPath, registration: registration)
             } catch {
-                slot?.fail(error)
-            }
-        }
-
-        return { read in
-            // A notification during installation could overwrite a racing
-            // writer's key path. Only signal once the registration retires.
-            guard let signal = ObservationCancellation.unenclosed() else {
-                try register(read)
-                return
-            }
-            try register {
-                read()
-                signal.recordAccess()
-            }
-            slot.installCancellation(for: generation) {
-                Self.$retiring.withValue(true) { signal.cancel() }
+                slot.fail(error)
             }
         }
     }
