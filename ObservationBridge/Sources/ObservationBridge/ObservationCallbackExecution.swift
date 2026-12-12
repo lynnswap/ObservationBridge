@@ -2,11 +2,15 @@ import Observation
 
 final class ObservationCallback: Sendable {
     let apply: @isolated(any) @Sendable (borrowing PortableObservationTracking.Event) -> Void
-    let delivery = ObservationDelivery()
+    let delivery: ObservationDelivery
     private let completions = ObservationDeliveryCompletionQueue()
 
-    init(_ apply: @escaping @isolated(any) @Sendable (borrowing PortableObservationTracking.Event) -> Void) {
+    init(
+        _ apply: @escaping @isolated(any) @Sendable (borrowing PortableObservationTracking.Event) -> Void,
+        trackingIsolation: (any Actor)? = nil
+    ) {
         self.apply = apply
+        delivery = ObservationDelivery(trackingIsolation: trackingIsolation)
     }
 
     deinit {

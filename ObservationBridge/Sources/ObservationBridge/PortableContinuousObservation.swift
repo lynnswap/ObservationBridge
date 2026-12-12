@@ -21,15 +21,15 @@ public func withPortableContinuousObservation(
     options: PortableObservationTracking.Options,
     @_inheritActorContext apply: @escaping @isolated(any) @Sendable (borrowing PortableObservationTracking.Event) -> Void
 ) -> PortableObservationTracking.Token {
-    let callback = ObservationCallback(apply)
     if #available(anyAppleOS 27.0, *) {
         let observation = NativeContinuousObservation()
-        if let actor = apply.isolation {
-            Task.detached {
-                await observation.start(options: options, callback: callback, isolation: actor)
-            }
-        } else {
-            observation.start(options: options, callback: callback, isolation: nil)
+        // Native tracking is installed synchronously after the callback returns.
+        // A dedicated actor gives nonisolated callbacks the same ordering point
+        // for sampling, without binding them to the caller's actor.
+        let isolation = apply.isolation ?? observation
+        let callback = ObservationCallback(apply, trackingIsolation: isolation)
+        Task.detached {
+            await observation.start(options: options, callback: callback, isolation: isolation)
         }
         let delivery = callback.delivery
         return PortableObservationTracking.Token(delivery: delivery) {
@@ -38,6 +38,7 @@ public func withPortableContinuousObservation(
         }
     }
 
+    let callback = ObservationCallback(apply)
     let slot = ObservationScopeSlot(delivery: callback.delivery)
     Task.detached {
         do {
@@ -56,18 +57,18 @@ public func withPortableContinuousObservation(
 }
 
 @available(anyAppleOS 27.0, *)
-private final class NativeContinuousObservation: Sendable {
+private actor NativeContinuousObservation {
     private struct State: ~Copyable {
         var token: ObservationTracking.Token?
         var cancelled = false
     }
 
-    private let state = Mutex(State())
+    private nonisolated let state = Mutex(State())
 
     func start(
         options: PortableObservationTracking.Options,
         callback: ObservationCallback,
-        isolation: isolated (any Actor)?
+        isolation: isolated any Actor
     ) {
         var native = ObservationTracking.Options()
         if options.contains(.willSet) { native.insert(.willSet) }
@@ -76,13 +77,13 @@ private final class NativeContinuousObservation: Sendable {
         state.withLock { state in
             guard !state.cancelled else { return }
             state.token = withContinuousObservation(options: native) { event in
-                isolation?.assertIsolated()
+                isolation.assertIsolated()
                 PortableObservationTracking.Event.deliver(event, to: callback)
             }
         }
     }
 
-    func cancel() {
+    nonisolated func cancel() {
         state.withLock { state in
             state.cancelled = true
             state.token = nil

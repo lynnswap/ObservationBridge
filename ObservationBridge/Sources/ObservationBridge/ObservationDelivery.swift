@@ -88,6 +88,7 @@ final class ObservationDelivery: Sendable {
     private struct State: Sendable {
         var error: (any Error)?
         var phase = Phase.active
+        weak var trackingIsolation: (any Actor)?
         var hasDelivered = false
         var activeDeliveries = 0
         var deliveryGeneration: UInt64 = 0
@@ -108,7 +109,7 @@ final class ObservationDelivery: Sendable {
         let finishDeliveryAfterSample: Bool
     }
 
-    private let state = Mutex(State())
+    private let state: Mutex<State>
 
     /// Whether the backing observation is still active.
     public var isActive: Bool {
@@ -135,7 +136,22 @@ final class ObservationDelivery: Sendable {
         }
     }
 
-    init() {}
+    init(trackingIsolation: (any Actor)? = nil) {
+        state = Mutex(State(trackingIsolation: trackingIsolation))
+    }
+
+    private func sample(_ sampler: any ObservationDeliverySampler) async {
+        await sample(sampler, afterTrackingOn: state.withLock { $0.trackingIsolation })
+    }
+
+    private func sample(
+        _ sampler: any ObservationDeliverySampler,
+        afterTrackingOn isolation: isolated (any Actor)?
+    ) async {
+        // Entering the runner's actor orders both immediate and queued samples
+        // after the native registrar has installed the pass's dependencies.
+        await sampler.sample()
+    }
 
     /// Samples a value after each completed observation delivery.
     ///
@@ -210,7 +226,7 @@ final class ObservationDelivery: Sendable {
 
         if registration.sampleImmediately {
             beforeImmediateSample?()
-            await sampler.sample()
+            await sample(sampler)
             if registration.finishDeliveryAfterSample {
                 finishActiveDelivery()
             }
@@ -318,7 +334,7 @@ final class ObservationDelivery: Sendable {
         }
 
         for sampler in samplers {
-            await sampler.sample()
+            await sample(sampler)
         }
 
         finishActiveDelivery()

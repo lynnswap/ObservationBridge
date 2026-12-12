@@ -266,6 +266,21 @@ final class ObservationScopeObserveTests {
     }
 
     @Test
+    func firstSampleFollowsTrackingInstallationAcrossActors() async throws {
+        let models = (0..<50000).map { _ in LockedCounterModel() }
+        let rendered = RenderedValue(-1)
+        let token = withPortableContinuousObservation(options: .didSet) { _ in
+            for model in models { _ = model.value }
+            rendered.set(models[0].value)
+        }
+        let values = await token.values { rendered.value }
+        try #require(await values.waitUntilValue(0))
+        models[0].value = 1
+        #expect(await values.waitUntilValue(1))
+        token.cancel()
+    }
+
+    @Test
     func deliveryValuesSampleScheduledInitialRender() async {
         let model = CounterModel()
         let observations = ObservationScope()
