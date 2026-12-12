@@ -3,58 +3,39 @@ import Synchronization
 extension PortableObservationTracking {
     /// A token that keeps a portable continuous observation alive.
     ///
-    /// Copies share the same observation. Call ``cancel()`` on any copy, or
-    /// release the last copy, to stop the observation.
-    /// Tests can attach value samplers with ``values(_:)`` to wait for state
-    /// rendered by the production callback after each delivery completes.
-    public struct Token: Sendable {
-        private final class Storage: Sendable {
-            private let cancelOperation: @Sendable () -> Void
-            let delivery: ObservationDelivery
+    /// Store the token while you need updates. Calling ``cancel()`` consumes
+    /// it. The observation also stops when the token goes out of scope.
+    /// Tests can attach samplers with ``values(_:)`` to wait for rendered values.
+    public struct Token: ~Copyable, Sendable {
+        let delivery: ObservationDelivery
+        private let cancelOperation: @Sendable () -> Void
 
-            init(
-                delivery: ObservationDelivery,
-                cancelOperation: @escaping @Sendable () -> Void
-            ) {
-                self.delivery = delivery
-                self.cancelOperation = cancelOperation
-            }
-
-            deinit {
-                cancel()
-            }
-
-            func cancel() {
-                cancelOperation()
-            }
+        init(delivery: ObservationDelivery, cancel: @escaping @Sendable () -> Void) {
+            self.delivery = delivery
+            cancelOperation = cancel
         }
 
-        private let storage: Storage
+        deinit {
+            cancelOperation()
+        }
 
         /// The first startup or runtime tracking failure, or nil if none has occurred.
         /// A failure stops the observation. Normal cancellation does not set an error.
         public var error: (any Swift.Error)? {
-            storage.delivery.error
+            delivery.error
         }
 
         /// Whether the backing observation is still active.
         public var isActive: Bool {
-            storage.delivery.isActive
+            delivery.isActive
         }
 
-        var _isIdleAfterCompletedDeliveryForTesting: Bool {
-            storage.delivery._isIdleAfterCompletedDeliveryForTesting
-        }
-
-        init(delivery: ObservationDelivery, cancel: @escaping @Sendable () -> Void) {
-            storage = Storage(delivery: delivery, cancelOperation: cancel)
-        }
-
-        /// Stops observing new changes. A pending change can still run once.
+        /// Consumes this token and stops observing new changes.
         ///
         /// Cancelling before the initial pass begins can prevent it from running.
-        public func cancel() {
-            storage.cancel()
+        /// A pending change can still run once.
+        public consuming func cancel() {
+            _ = consume self
         }
 
         /// Samples a value after each completed observation delivery.
@@ -62,6 +43,8 @@ extension PortableObservationTracking {
         /// If the observation has already delivered at least once, this samples the
         /// current rendered state before returning, unless another callback is
         /// still running. Previously delivered values are not replayed.
+        /// Sampling runs asynchronously and can see a later render. Wait for a
+        /// sample before making the next change to check intermediate values.
         /// Keep the token alive while recording values. See <doc:TestingObservation>.
         ///
         /// - Parameter sample: The sampler, which inherits the caller's actor
@@ -71,7 +54,7 @@ extension PortableObservationTracking {
         public func values<Value: Sendable>(
             @_inheritActorContext _ sample: @escaping @isolated(any) @Sendable () -> Value
         ) async -> ObservedValues<Value> {
-            await storage.delivery.values(sample)
+            await delivery.values(sample)
         }
 
         /// Samples a value on an explicit actor after each completed observation delivery.
@@ -90,7 +73,7 @@ extension PortableObservationTracking {
             isolation actor: isolated SampleIsolation,
             _ sample: @escaping @Sendable (isolated SampleIsolation) -> Value
         ) async -> ObservedValues<Value> {
-            await storage.delivery.values(isolation: actor, sample)
+            await delivery.values(isolation: actor, sample)
         }
     }
 }

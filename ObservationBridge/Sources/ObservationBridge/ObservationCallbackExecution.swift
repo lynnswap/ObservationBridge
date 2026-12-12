@@ -20,10 +20,8 @@ final class ObservationCallback: Sendable {
     func callAsFunction(_ event: borrowing PortableObservationTracking.Event) {
         apply.isolation?.assertIsolated()
         let body = apply as @Sendable (borrowing PortableObservationTracking.Event) -> Void
-        let sampling = delivery.beginDelivery()
+        guard delivery.beginDelivery() else { return }
         body(event)
-        if sampling {
-            completions.enqueue(delivery.endDelivery())
-        }
+        completions.enqueue(delivery.endDelivery())
     }
 }

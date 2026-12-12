@@ -285,7 +285,7 @@ enum Runner {
                         var rng = RunnerRNG(seed: workerSeed)
                         let model = LockedCounterModel()
                         let matchedFlag = Mutex(false)
-                        let observation = withPortableContinuousObservation { event in
+                        let observation = withPortableContinuousObservation(options: .didSet) { event in
                             if event.matches(\LockedCounterModel.value) {
                                 matchedFlag.withLock { $0 = true }
                                 totalMatchedMutations.withLock { $0 += 1 }
@@ -294,7 +294,6 @@ enum Runner {
                             totalObservedCallbacks.withLock { $0 += 1 }
                             _ = model.value
                         }
-                        defer { observation.cancel() }
                         let initial = await observation.values { true }
                         guard await initial.waitUntilValue(true) else {
                             let reason = observation.error.map { String(describing: $0) } ?? "initial observation timed out"

@@ -4,11 +4,11 @@ Write continuous Observation callbacks with a portable `withContinuousObservatio
 
 ## Overview
 
-Start an observation with ``withPortableContinuousObservation(options:apply:_:)``
+Start an observation with ``withPortableContinuousObservation(options:apply:)``
 and read the observable properties you want to track in its callback. Retain the
 returned ``PortableObservationTracking/Token`` for as long as you need updates.
-The callback inherits the caller's actor context and observes subsequent changes
-with the `.didSet` option by default.
+Pass `.didSet` to observe changes after a mutation. The callback runs on its
+inferred or explicitly specified actor.
 
 On OS 27 and later, ObservationBridge forwards callbacks to the native
 `withContinuousObservation` API. Earlier systems use private Observation APIs
@@ -36,7 +36,7 @@ values.
 ### Continuous observation
 
 - ``PortableObservationTracking/prepare()``
-- ``withPortableContinuousObservation(options:apply:_:)``
+- ``withPortableContinuousObservation(options:apply:)``
 - ``PortableObservationTracking``
 - ``PortableObservationTracking/Options``
 - ``PortableObservationTracking/Event``

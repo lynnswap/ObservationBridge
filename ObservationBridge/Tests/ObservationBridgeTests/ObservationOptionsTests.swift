@@ -4,14 +4,11 @@ import Testing
 @Suite
 final class ObservationOptionsTests {
     @Test
-    func observationOptionsDefaultsToDidSet() {
-        let options = PortableObservationTracking.Options.didSet
-
-        #expect(options.contains(.didSet))
+    func emptyOptionsAndCombinedMutationOptions() {
         #expect(!PortableObservationTracking.Options().contains(.didSet))
 
-        let willSetOptions: PortableObservationTracking.Options = [.willSet, .didSet]
-        #expect(willSetOptions.contains(.willSet))
-        #expect(willSetOptions.contains(.didSet))
+        let options: PortableObservationTracking.Options = [.willSet, .didSet]
+        #expect(options.contains(.willSet))
+        #expect(options.contains(.didSet))
     }
 }

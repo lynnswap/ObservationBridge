@@ -17,7 +17,7 @@ import ObservationBridge
 private var observation: PortableObservationTracking.Token?
 
 func bindModel() {
-    observation = withPortableContinuousObservation { [weak self] event in
+    observation = withPortableContinuousObservation(options: .didSet) { [weak self] event in
         guard let self else { return }
 
         titleLabel.text = model.title
@@ -36,8 +36,8 @@ func bindModel() {
     }
 }
 
-deinit {
-    observation?.cancel()
+func unbindModel() {
+    observation = nil
 }
 ```
 
@@ -59,7 +59,7 @@ Do not return from `.initial` before reading the values you want to keep
 tracking:
 
 ```swift
-let token = withPortableContinuousObservation { event in
+let token = withPortableContinuousObservation(options: .didSet) { event in
     let title = model.title
     let rows = model.rows
 
@@ -76,7 +76,7 @@ let token = withPortableContinuousObservation { event in
 ```
 
 Choose the events that trigger later passes with
-`PortableObservationTracking.Options`. The default is `.didSet`.
+`PortableObservationTracking.Options`. Pass `.didSet` to observe completed mutations.
 
 | Option | When the runner wakes |
 | --- | --- |
@@ -92,9 +92,9 @@ If the actor resumes between notifications, it can observe `.willSet` as well.
 Do not store `PortableObservationTracking.Event`. Save `event.kind` if later code needs the
 reason for the pass.
 
-Call `PortableObservationTracking.Token.cancel()` to stop an observation. Token
-copies share the same observation; cancelling any copy stops it. The observation
-also stops when the last token copy is released.
+The token is noncopyable. Calling `token.cancel()` consumes a local token.
+If you store the token in an optional property, assign `nil` to stop observing.
+Replacing that property also ends the previous observation.
 
 `event.cancel()` stops the observation from inside the callback. Cancelling
 the token before the initial pass starts can suppress it. If a change has

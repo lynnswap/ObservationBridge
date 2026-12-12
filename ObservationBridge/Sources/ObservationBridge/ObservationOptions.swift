@@ -5,9 +5,8 @@ extension PortableObservationTracking {
     /// Options for portable continuous observation callbacks.
     ///
     /// The runner schedules an initial pass. An empty set requests no subsequent
-    /// passes, and the default option is ``didSet``. When both ``willSet`` and
-    /// ``didSet`` are requested, a synchronous mutation on the callback's actor
-    /// normally produces one did-set pass.
+    /// passes. When both ``willSet`` and ``didSet`` are requested, a synchronous
+    /// mutation on the callback's actor normally produces one did-set pass.
     public struct Options: OptionSet, Sendable, Hashable {
         /// The bit mask representing the selected event options.
         public let rawValue: UInt8

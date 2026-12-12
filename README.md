@@ -36,7 +36,7 @@ final class CounterViewController: UIViewController {
     private var observation: PortableObservationTracking.Token?
 
     func bindModel() {
-        observation = withPortableContinuousObservation { [weak self] _ in
+        observation = withPortableContinuousObservation(options: .didSet) { [weak self] _ in
             guard let self else { return }
             navigationItem.title = "Count: \(model.count)"
         }
@@ -48,7 +48,7 @@ The first callback runs asynchronously on the callback's actor. Changes made
 before that pass are reflected in its initial reads. If your view needs content
 before `bindModel()` returns, render the current state explicitly.
 
-Call `observation?.cancel()` to stop observing. A change that already woke the
+Set `observation = nil` to stop observing. A change that already woke the
 observer may still produce one last callback.
 
 On earlier systems the first observation prepares the private APIs it needs

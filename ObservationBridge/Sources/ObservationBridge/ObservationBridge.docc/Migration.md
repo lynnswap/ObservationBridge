@@ -9,6 +9,16 @@ Use the notes for the version you are upgrading to.
 ObservationBridge now requires Swift 6.4 and watchOS 27 for ABIBridge 0.21.
 Other deployment targets are unchanged.
 
+- Pass `options: .didSet` where you previously omitted `options`. The start
+  function now takes only `options` and `apply`. Swift infers isolation from
+  the callback.
+- `PortableObservationTracking.Token` is noncopyable. Give each token one
+  owner. Replace `observation?.cancel()` on a stored optional with
+  `observation = nil`. For a local token, call `token.cancel()` at the last
+  use or let the token go out of scope. Read `token.error` and attach
+  `token.values` before consuming the token.
+- To store several observations in a collection that requires copyable
+  elements, store a reference to each owner and keep its token on that owner.
 - Keep the token alive for the scheduled initial pass, including when passing
   `options: []`. Cancelling or discarding the token immediately can prevent
   the callback from running. Empty options keep the callback alive until
@@ -48,7 +58,7 @@ These notes apply when upgrading from `v0.11.x` or earlier to `v0.12.0`.
   Attach test samplers with `token.values { ... }`.
 
 ```swift
-let token = withPortableContinuousObservation { event in
+let token = withPortableContinuousObservation(options: .didSet) { event in
     titleLabel.text = model.title
 
     let rows = model.rows
@@ -83,13 +93,13 @@ After:
 private var countObservation: PortableObservationTracking.Token?
 
 func bindCount() {
-    countObservation = withPortableContinuousObservation { _ in
+    countObservation = withPortableContinuousObservation(options: .didSet) { _ in
         countLabel.text = "\(model.count)"
     }
 }
 
-deinit {
-    countObservation?.cancel()
+func unbindCount() {
+    countObservation = nil
 }
 ```
 
@@ -102,7 +112,7 @@ deinit {
 private var countObservation: PortableObservationTracking.Token?
 
 func bindCountTracking() {
-    countObservation = withPortableContinuousObservation { _ in
+    countObservation = withPortableContinuousObservation(options: .didSet) { _ in
         let count = model.count
         Task {
             await analytics.trackCount(count)
@@ -110,8 +120,8 @@ func bindCountTracking() {
     }
 }
 
-deinit {
-    countObservation?.cancel()
+func unbindCount() {
+    countObservation = nil
 }
 ```
 

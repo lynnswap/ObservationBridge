@@ -10,30 +10,23 @@ import Synchronization
 /// See <doc:ContinuousObservation> for event timing and key-path matching.
 ///
 /// - Parameters:
-///   - options: The subsequent events to deliver. Defaults to
-///     ``PortableObservationTracking/Options/didSet``. An empty set requests only
+///   - options: The subsequent events to deliver. An empty set requests only
 ///     the initial pass.
 ///   - apply: The tracking callback. Read the properties you want to keep
 ///     observing on every pass, including the initial pass.
-///   - currentIsolation: The caller's actor isolation, inferred by default.
-/// - Returns: A token that keeps the observation alive until cancellation or
-///   release of its last copy. On older systems, runtime preparation and tracking
-///   failures stop the observation and set `token.error`.
+/// - Returns: A noncopyable token that keeps the observation alive. On earlier
+///   systems, runtime preparation and tracking failures stop the observation
+///   and set `token.error`.
 public func withPortableContinuousObservation(
-    options: PortableObservationTracking.Options = .didSet,
-    @_inheritActorContext apply: @escaping @isolated(any) @Sendable (borrowing PortableObservationTracking.Event) -> Void,
-    _ currentIsolation: isolated (any Actor)? = #isolation
+    options: PortableObservationTracking.Options,
+    @_inheritActorContext apply: @escaping @isolated(any) @Sendable (borrowing PortableObservationTracking.Event) -> Void
 ) -> PortableObservationTracking.Token {
     let callback = ObservationCallback(apply)
     if #available(anyAppleOS 27.0, *) {
         let observation = NativeContinuousObservation()
         if let actor = apply.isolation {
-            if actor === currentIsolation {
-                observation.start(options: options, callback: callback, isolation: currentIsolation)
-            } else {
-                Task.detached {
-                    await observation.start(options: options, callback: callback, isolation: actor)
-                }
+            Task.detached {
+                await observation.start(options: options, callback: callback, isolation: actor)
             }
         } else {
             observation.start(options: options, callback: callback, isolation: nil)
@@ -212,11 +205,11 @@ struct ObservationRuntime: Sendable {
         cancelAfterChange: Bool
     ) throws -> Handler {
         try Handler { [weak slot, changed, cancel] tracking in
+            let keyPath: AnyKeyPath?
             do {
-                let keyPath = try installation.withLock {
+                keyPath = try installation.withLock {
                     try unsafe changed.unsafeInvoke(on: tracking)
                 }
-                slot?.emitChange(kind: kind, keyPath: keyPath)
             } catch {
                 let operation = error
                 do {
@@ -229,12 +222,14 @@ struct ObservationRuntime: Sendable {
                 }
                 return
             }
-            if cancelAfterChange {
-                do {
+            do {
+                // A different actor can start the next pass as soon as we resume it.
+                if cancelAfterChange {
                     try unsafe cancel.unsafeInvoke(on: tracking)
-                } catch {
-                    slot?.fail(error)
                 }
+                slot?.emitChange(kind: kind, keyPath: keyPath)
+            } catch {
+                slot?.fail(error)
             }
         }
     }

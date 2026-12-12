@@ -283,7 +283,7 @@ enum ObservationBridgeBenchmarks {
                     continuation.resume(returning: model.value)
                 }
             }
-            token?.cancel()
+            token.take()?.cancel()
             checksum &+= value
         }
         return checksum
@@ -303,11 +303,8 @@ enum ObservationBridgeBenchmarks {
             WaiterRegistrationHooks.deactivate()
         }
 
-        let token = withPortableContinuousObservation { @MainActor _ in
+        let token = withPortableContinuousObservation(options: .didSet) { @MainActor _ in
             recorder.recordCallback(model.value)
-        }
-        defer {
-            token.cancel()
         }
         do {
             try recorder.waitForCallbackDeliveryCount(1)
@@ -334,6 +331,7 @@ enum ObservationBridgeBenchmarks {
             )
         }
 
+        token.cancel()
         let final = recorder.snapshot
         let finalWaiterRegistrationCount = WaiterRegistrationHooks.count
         let runtime = RuntimeEnqueueHooks.snapshot

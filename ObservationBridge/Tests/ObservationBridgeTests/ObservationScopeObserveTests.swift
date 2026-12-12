@@ -28,9 +28,8 @@ final class ObservationScopeObserveTests {
             MainActor.assertIsolated()
             rendered.set(ScopePass(kind: event.kind, value: model.value, isEnabled: false))
         }
-        #expect(token.isActive)
+        #expect(token.isActive == true)
         #expect(token.error == nil)
-        defer { token.cancel() }
         let values = await token.values { rendered.value }
         var cursor = ObservedValuesCursor(values)
         #expect(await cursor.next() == ScopePass(kind: .initial, value: 0, isEnabled: false))
@@ -38,10 +37,10 @@ final class ObservationScopeObserveTests {
         #expect(await cursor.next() == ScopePass(kind: changeKind, value: 1, isEnabled: false))
         model.value = 2
         #expect(await cursor.next() == ScopePass(kind: changeKind, value: 2, isEnabled: false))
-        #expect(token.isActive)
+        #expect(token.isActive == true)
         #expect(token.error == nil)
         token.cancel()
-        #expect(!token.isActive)
+        #expect(await waitUntilCondition { !values.isActive })
         model.value = 3
         #expect(rendered.value == ScopePass(kind: changeKind, value: 2, isEnabled: false))
     }
@@ -60,7 +59,7 @@ final class ObservationScopeObserveTests {
         let values = await token.values { true }
         slot.fail(Failure.first)
         slot.fail(Failure.second)
-        #expect(!token.isActive)
+        #expect(token.isActive == false)
         #expect(!values.isActive)
         #expect(token.error as? Failure == .first)
     }
@@ -83,7 +82,7 @@ final class ObservationScopeObserveTests {
         let model = CounterModel()
         let rendered = RenderedValue(ScopePass(kind: .didSet, value: -1, isEnabled: false))
 
-        let token = withPortableContinuousObservation { event in
+        let token = withPortableContinuousObservation(options: .didSet) { event in
             rendered.set(
                 ScopePass(
                     kind: event.kind,
@@ -92,7 +91,6 @@ final class ObservationScopeObserveTests {
                 )
             )
         }
-        defer { token.cancel() }
         let passes = await token.values {
             rendered.value
         }
@@ -109,7 +107,7 @@ final class ObservationScopeObserveTests {
     func cancellationDeliversAnAlreadyTriggeredChange() async {
         let model = MainActorCounterModel()
         let rendered = RenderedValue<[Int]>([])
-        let token = withPortableContinuousObservation { _ in
+        let token = withPortableContinuousObservation(options: .didSet) { _ in
             rendered.set(rendered.value + [model.value])
         }
         let passes = await token.values { rendered.value }
@@ -128,7 +126,7 @@ final class ObservationScopeObserveTests {
         do {
             let model = CounterModel()
             capture.value = model
-            _ = withPortableContinuousObservation { _ in
+            _ = withPortableContinuousObservation(options: .didSet) { _ in
                 _ = model.value
                 rendered.set(true)
             }
@@ -143,14 +141,13 @@ final class ObservationScopeObserveTests {
         let model = CounterModel()
         let rendered = RenderedValue("")
 
-        let token = withPortableContinuousObservation { event in
+        let token = withPortableContinuousObservation(options: .didSet) { event in
             _ = model.value
             _ = model.secondaryValue
             rendered.set(
                 "\(event.kind):value:\(event.matches(\CounterModel.value)):secondary:\(event.matches(\CounterModel.secondaryValue))"
             )
         }
-        defer { token.cancel() }
         let passes = await token.values {
             rendered.value
         }
@@ -189,7 +186,7 @@ final class ObservationScopeObserveTests {
         let model = MainActorCounterModel()
         let rendered = RenderedValue(ScopePass(kind: .initial, value: -1, isEnabled: false))
 
-        let token = withPortableContinuousObservation { event in
+        let token = withPortableContinuousObservation(options: .didSet) { event in
             MainActor.assertIsolated()
             rendered.set(
                 ScopePass(
@@ -199,7 +196,6 @@ final class ObservationScopeObserveTests {
                 )
             )
         }
-        defer { token.cancel() }
         #expect(rendered.value == ScopePass(kind: .initial, value: -1, isEnabled: false))
 
         model.value = 3
@@ -319,7 +315,7 @@ final class ObservationScopeObserveTests {
             rendered.set(model.value)
         }
 
-        #expect(await waitUntilCondition { delivery._isIdleAfterCompletedDeliveryForTesting })
+        #expect(await waitUntilCondition { delivery.isIdleAfterCompletedDelivery })
 
         let values = await delivery.values {
             rendered.value
@@ -376,13 +372,13 @@ final class ObservationScopeObserveTests {
             )
         }
 
-        #expect(await waitUntilCondition { delivery._isIdleAfterCompletedDeliveryForTesting })
+        #expect(await waitUntilCondition { delivery.isIdleAfterCompletedDelivery })
         model.value = 1
         #expect(await waitUntilCondition {
             rendered.value == ScopePass(kind: .didSet, value: 1, isEnabled: false)
         })
         #expect(await waitUntilCondition {
-            delivery._isIdleAfterCompletedDeliveryForTesting
+            delivery.isIdleAfterCompletedDelivery
         })
 
         let values = await delivery.values {
@@ -453,7 +449,6 @@ final class ObservationScopeObserveTests {
             registrar.access(model, keyPath: \CounterModel.value)
             rendered.set("\(event.kind):\(event.matches(\CounterModel.value))")
         }
-        defer { token.cancel() }
         var cursor = ObservedValuesCursor(await token.values { rendered.value })
         #expect(await cursor.next() == "initial:false")
 
@@ -469,7 +464,7 @@ final class ObservationScopeObserveTests {
         let model = MainActorCounterModel()
         let rendered = RenderedValue(ScopePass(kind: .initial, value: -1, isEnabled: false))
 
-        let token = withPortableContinuousObservation { event in
+        let token = withPortableContinuousObservation(options: .didSet) { event in
             MainActor.assertIsolated()
             rendered.set(
                 ScopePass(
@@ -479,7 +474,6 @@ final class ObservationScopeObserveTests {
                 )
             )
         }
-        defer { token.cancel() }
 
         let passes = await token.values {
             MainActor.assertIsolated()
@@ -1365,7 +1359,7 @@ final class ObservationScopeObserveTests {
             }
         }
 
-        #expect(await waitUntilCondition { delivery._isIdleAfterCompletedDeliveryForTesting })
+        #expect(await waitUntilCondition { delivery.isIdleAfterCompletedDelivery })
         model.value = 1
 
         #expect(await waitUntilCondition {
@@ -1374,7 +1368,7 @@ final class ObservationScopeObserveTests {
         })
         #expect(delivery.isActive == false)
         #expect(await waitUntilCondition {
-            delivery._isIdleAfterCompletedDeliveryForTesting
+            delivery.isIdleAfterCompletedDelivery
         })
 
         let values = await delivery.values {
@@ -1390,7 +1384,7 @@ final class ObservationScopeObserveTests {
             iterations: stressIterationCount(local: 20_000, ci: 200),
             seed: stressSeed(default: 0x26_00_00_00_00_00_00_01)
         ) { model, onObserved in
-            withPortableContinuousObservation {
+            withPortableContinuousObservation(options: .didSet) {
                 _ in
                 onObserved(model.value)
             }
@@ -1501,7 +1495,7 @@ final class ObservationScopeObserveTests {
     func ownerDeinitDoesNotCancelScopeOwnedDelivery() async {
         let observations = ObservationScope()
         let weakModel = WeakDeinitProbeModelBox()
-        var delivery: PortableObservationTracking.Token?
+        var delivery: TestObservation?
 
         do {
             let model = DeinitProbeCounterModel {}
@@ -1510,7 +1504,7 @@ final class ObservationScopeObserveTests {
                 _ = model.value
             }
             let token = delivery
-            #expect(await waitUntilCondition { token?._isIdleAfterCompletedDeliveryForTesting == true })
+            #expect(await waitUntilCondition { token?.isIdleAfterCompletedDelivery == true })
         }
 
         #expect(await waitUntilCondition { weakModel.model == nil })
@@ -1526,11 +1520,10 @@ final class ObservationScopeObserveTests {
         let model = MainActorNonSendablePayloadModel()
         let rendered = RenderedValue(-1)
 
-        let token = withPortableContinuousObservation { _ in
+        let token = withPortableContinuousObservation(options: .didSet) { _ in
             MainActor.assertIsolated()
             rendered.set(model.payload.value)
         }
-        defer { token.cancel() }
 
         let values = await token.values {
             MainActor.assertIsolated()
@@ -1550,11 +1543,10 @@ final class ObservationScopeObserveTests {
     func explicitCallbackIsolationOverridesTheCaller() async {
         let model = await MainActor.run { MainActorCounterModel() }
         let rendered = RenderedValue(-1)
-        let token = withPortableContinuousObservation { @MainActor _ in
+        let token = withPortableContinuousObservation(options: .didSet) { @MainActor _ in
             MainActor.assertIsolated()
             rendered.set(model.value)
         }
-        defer { token.cancel() }
         var cursor = ObservedValuesCursor(await token.values { rendered.value })
         #expect(await cursor.next() == 0)
         await MainActor.run { model.value = 1 }
@@ -1601,7 +1593,7 @@ private enum ReplacementReadTarget {
 }
 
 private struct RenderedObservation<Value: Sendable>: Sendable {
-    let delivery: PortableObservationTracking.Token
+    let delivery: TestObservation
     let values: ObservedValues<Value>
 }
 
@@ -1624,9 +1616,9 @@ private final class RenderedValue<Value: Sendable>: @unchecked Sendable {
 }
 
 private final class DeliveryCancellationProbe: @unchecked Sendable {
-    private let storage = Mutex<PortableObservationTracking.Token?>(nil)
+    private let storage = Mutex<TestObservation?>(nil)
 
-    func set(_ delivery: PortableObservationTracking.Token) {
+    func set(_ delivery: TestObservation) {
         storage.withLock { storedDelivery in
             storedDelivery = delivery
         }
@@ -1739,13 +1731,13 @@ private func installReplacingObservation(
 
 private actor CustomActorObservationProbe {
     private let rendered = RenderedValue(-1)
-    private var tokens: [PortableObservationTracking.Token] = []
+    private var tokens: [TestObservation] = []
 
     func observe(_ model: CounterModel) async -> RenderedObservation<Int> {
-        let token = withPortableContinuousObservation { _ in
+        let token = TestObservation(withPortableContinuousObservation(options: .didSet) { _ in
             self.preconditionIsolated()
             self.rendered.set(model.value)
-        }
+        })
         tokens.append(token)
 
         let values = await token.values {
@@ -1766,13 +1758,13 @@ private actor CustomActorObservationProbe {
 private actor CustomActorOwnedObservationProbe {
     private let model = CounterModel()
     private let rendered = RenderedValue(-1)
-    private var tokens: [PortableObservationTracking.Token] = []
+    private var tokens: [TestObservation] = []
 
     func observe() async -> RenderedObservation<Int> {
-        let token = withPortableContinuousObservation { _ in
+        let token = TestObservation(withPortableContinuousObservation(options: .didSet) { _ in
             self.preconditionIsolated()
             self.rendered.set(self.model.value)
-        }
+        })
         tokens.append(token)
 
         let values = await token.values {

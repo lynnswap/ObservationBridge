@@ -121,7 +121,6 @@ func runRandomizedObservationStress(
                     let token = register(model) { _ in
                         observedFlag.withLock { $0 = true }
                     }
-                    defer { token.cancel() }
                     let initial = await token.values { observedFlag.withLock { $0 } }
                     guard await initial.waitUntilValue(true) else {
                         let reason = token.error.map { String(describing: $0) } ?? "initial observation timed out"

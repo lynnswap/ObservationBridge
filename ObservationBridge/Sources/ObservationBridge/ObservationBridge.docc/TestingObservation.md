@@ -7,18 +7,21 @@ finishes. Run the callback and the mutations on the same actor. Wait for
 the first sample before changing the model so the initial pass has time to
 register its reads.
 
+Sampling runs asynchronously. A slow sampler can see a later render if the
+model changes again before it reads the view. To check each intermediate
+value, wait for its sample before making the next change.
+
 ```swift
 struct RenderedState: Sendable, Equatable {
     var title: String?
     var canSave: Bool
 }
 
-let token = withPortableContinuousObservation { _ in
+let token = withPortableContinuousObservation(options: .didSet) { _ in
     titleLabel.text = model.title
     saveButton.isEnabled = model.canSave
 }
 
-defer { token.cancel() }
 let rendered = await token.values {
     RenderedState(
         title: titleLabel.text,
@@ -33,6 +36,7 @@ model.canSave = true
 #expect(await rendered.waitUntilValue(
     RenderedState(title: "Draft", canSave: true)
 ))
+token.cancel()
 ```
 
 Sample small `Sendable` values that describe rendered output, such as label
