@@ -123,7 +123,9 @@ final class ObservationScopeSlot: Sendable {
 
     private func takeIntermediateEvent() -> PendingEvent? {
         state.withLock { state in
-            guard !state.awaitingDidSet.isEmpty else { return nil }
+            // A later set of reads can start a write while Swift schedules
+            // its initial pass. Transfer only when no registration can fire.
+            guard state.current != nil || !state.awaitingDidSet.isEmpty else { return nil }
             return state.pending.take()
         }
     }
