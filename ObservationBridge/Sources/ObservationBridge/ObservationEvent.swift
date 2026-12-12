@@ -67,7 +67,7 @@ extension PortableObservationTracking {
         @safe
         private enum Source {
             case backport(AnyKeyPath?, ObservationScopeSlot)
-            case tracking(ObservationTracking)
+            case tracking(ObservationRuntime.Change, OneShotTracking)
             case native(UnsafeRawPointer, ObservationDelivery?)
         }
 
@@ -78,9 +78,9 @@ extension PortableObservationTracking {
             source = .backport(keyPath, slot)
         }
 
-        init(kind: Kind, tracking: ObservationTracking) {
-            self.kind = kind
-            source = .tracking(tracking)
+        init(change: ObservationRuntime.Change, tracking: OneShotTracking) {
+            kind = change.kind
+            source = .tracking(change, tracking)
         }
 
         @available(anyAppleOS 27.0, *)
@@ -119,8 +119,13 @@ extension PortableObservationTracking {
             switch source {
             case .backport(let changed, _):
                 return changed == keyPath
-            case .tracking(let tracking):
-                return tracking.portableChangedKeyPath() == keyPath
+            case .tracking(let change, let tracking):
+                do {
+                    return try change.changedKeyPath() == keyPath
+                } catch {
+                    tracking.fail(change.cancelAfterFailure(error))
+                    return false
+                }
             case .native(let pointer, _):
                 if #available(anyAppleOS 27.0, *) {
                     return unsafe pointer.assumingMemoryBound(to: ObservationTracking.Event.self).pointee.matches(keyPath)
@@ -138,8 +143,8 @@ extension PortableObservationTracking {
             switch source {
             case .backport(_, let slot):
                 slot.cancel()
-            case .tracking(let tracking):
-                tracking.cancelPortableTracking()
+            case .tracking(let change, let tracking):
+                tracking.cancel(change)
             case .native(let pointer, let delivery):
                 if #available(anyAppleOS 27.0, *) {
                     unsafe pointer.assumingMemoryBound(to: ObservationTracking.Event.self).pointee.cancel()

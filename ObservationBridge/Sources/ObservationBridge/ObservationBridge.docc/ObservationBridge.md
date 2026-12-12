@@ -7,21 +7,26 @@ Track the next change to observable properties or observe them continuously.
 Use ``withPortableObservationTracking(options:_:onChange:)`` to read a value
 synchronously and get notified when a tracked property changes. With both
 `.willSet` and `.didSet`, the handler runs before and after the write.
-The function preserves the read's result and error types. It calls Swift's
-`withObservationTracking(options:_:onChange:)` on OS 27 and later and links
-directly to the Observation SPI on earlier systems.
+The returned ``PortableObservationTracking/TrackingResult`` exposes the value
+through `value` and any tracking failure through `error`. Only the read itself
+can throw. You can discard the result and still receive notifications.
 
 Start a continuous observation with ``withPortableContinuousObservation(options:apply:)``
 and read the observable properties you want to track in its callback. Retain the
 returned ``PortableObservationTracking/Token`` for as long as you need updates.
 Pass `.didSet` to observe changes after a mutation. The callback runs on its
-inferred or explicitly specified actor.
+inferred or explicitly specified actor. The first callback runs asynchronously.
 
-Continuous observation uses Swift's `withContinuousObservation` on OS 27
-and later and private Observation APIs through ABIBridge on earlier systems.
-Both implementations schedule the first callback asynchronously. On earlier
-systems, you can call
-``PortableObservationTracking/prepare()`` to warm up the runtime.
+On OS 27 and later, both functions use Swift's native observation APIs.
+Earlier systems resolve private Observation APIs through ABIBridge. One-shot
+tracking performs lookup synchronously. Continuous observation prepares on
+a worker. Call ``PortableObservationTracking/prepare()`` in advance to avoid
+the initial lookup during a synchronous read.
+
+If a required symbol is missing, debug builds stop at an assertion. In
+release builds, one-shot tracking returns the read's value and records the
+failure in `result.error`. Continuous observation stops and sets `token.error`.
+An explicit call to `prepare()` throws the lookup error in release builds.
 
 ObservationBridge requires Swift 6.4 or later and supports iOS 18.4+, Mac Catalyst
 18.4+, macOS 15.4+, tvOS 18.4+, watchOS 27+, and visionOS 2.4+. Add
@@ -43,10 +48,10 @@ values.
 ### One-shot tracking
 
 - ``withPortableObservationTracking(options:_:onChange:)``
+- ``PortableObservationTracking/TrackingResult``
 
 ### Continuous observation
 
-- ``PortableObservationTracking/prepare()``
 - ``withPortableContinuousObservation(options:apply:)``
 - ``PortableObservationTracking/Token``
 
@@ -56,9 +61,11 @@ values.
 - ``PortableObservationTracking/Options``
 - ``PortableObservationTracking/Event``
 
-### Tracking failures
+### Preparation and tracking failures
 
+- ``PortableObservationTracking/prepare()``
 - ``PortableObservationTracking/Error``
+- ``PortableObservationTracking/TrackingResult/error``
 - ``PortableObservationTracking/Token/error``
 
 ### Testing observation delivery
