@@ -45,6 +45,15 @@ final class ObservationScopeSlot: Sendable {
         continuation?.resume(returning: true)
     }
 
+    func installCancellation(for generation: UInt64, cancel: @escaping @Sendable () -> Void) {
+        let retired = state.withLock { state in
+            guard !state.cancelled, generation == state.generation else { return true }
+            state.cancelCurrent = cancel
+            return false
+        }
+        if retired { cancel() }
+    }
+
     func fail(_ error: any Error) {
         delivery.record(error: error)
         cancel()
@@ -169,37 +178,19 @@ final class ObservationScopeSlot: Sendable {
         } else {
             let track = try runtime?.makeTrackingOperation(slot: self, generation: generation)
             try callback(event, tracking: { read in
-                if #available(anyAppleOS 27.0, *), options.contains(.deinit) {
-                    // A deinit can leave mutation observers installed on other
-                    // objects. Track a private access in both registrations so
-                    // the next pass can retire them together.
-                    let cancellation = track.map { _ in ObservationCancellation() }
-                    try Observation.withObservationTracking(options: options.native) {
-                        if let track {
-                            try track {
-                                cancellation?.recordAccess()
-                                read()
-                            }
-                        } else {
-                            read()
-                        }
-                    } onChange: { [weak self] event in
-                        if event.kind == .deinit {
+                func register() {
+                    if #available(anyAppleOS 27.0, *), options.contains(.deinit) {
+                        // A deinit event has no tracking handle. Leave mutations
+                        // to the cancellable SPI registration so surviving
+                        // objects don't retain their earlier key paths.
+                        Observation.withObservationTracking(options: .deinit, read) { [weak self] _ in
                             self?.emitChange(kind: .deinit, keyPath: nil, generation: generation)
                         }
+                    } else {
+                        read()
                     }
-                    if let cancellation {
-                        let cancelled = state.withLock { state in
-                            if !state.cancelled { state.cancelCurrent = cancellation.cancel }
-                            return state.cancelled
-                        }
-                        if cancelled { cancellation.cancel() }
-                    }
-                } else if let track {
-                    try track(read)
-                } else {
-                    read()
                 }
+                if let track { try track(register) } else { register() }
             })
         }
         #if canImport(_ObservationBridgeBenchmarkSupport)

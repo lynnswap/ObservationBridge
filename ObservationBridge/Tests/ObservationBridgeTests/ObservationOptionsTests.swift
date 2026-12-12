@@ -126,6 +126,38 @@ final class ObservationOptionsTests {
         }
     }
 
+    @Test
+    func cancellingBeforeAnyChangeReleasesTrackedKeys() {
+        let lookup = Lookup()
+        let trackedKey = WeakBox<NSObject>()
+        let token = withPortableContinuousObservation { _ in
+            let key = NSObject()
+            trackedKey.value = key
+            _ = lookup[key]
+        }
+        #expect(trackedKey.value != nil)
+        token.cancel()
+        #expect(trackedKey.value == nil)
+    }
+
+    @available(anyAppleOS 27.0, *)
+    @Test
+    func cancellingNestedObservationDoesNotInvalidateOuterReads() {
+        let model = CounterModel()
+        let didChange = Mutex(false)
+        let inner = withObservationTracking {
+            withPortableContinuousObservation(options: [.didSet, .deinit]) { _ in
+                _ = model.value
+            }
+        } onChange: {
+            didChange.withLock { $0 = true }
+        }
+        inner.cancel()
+        #expect(!didChange.withLock { $0 })
+        model.value = 1
+        #expect(didChange.withLock { $0 })
+    }
+
     @available(anyAppleOS 27.0, *)
     @Test
     func deinitReleasesEarlierMutationRegistrationsOnSurvivingObjects() async {

@@ -162,13 +162,21 @@ final class OneShotTracking: Sendable {
     }
 }
 
-// The SPI hands out its tracking handle only inside the callback. A private
-// mutation lets us cancel all registrations after a failed read or a deinit.
+// The SPI supplies its handle only to callbacks. This private dependency
+// lets us retrieve it synchronously or cancel immediately after a failed read.
 struct ObservationCancellation: Observable, Sendable {
     private let registrar = ObservationRegistrar()
 
     func recordAccess() {
         registrar.access(self, keyPath: \.self)
+    }
+
+    func willSet() {
+        registrar.willSet(self, keyPath: \.self)
+    }
+
+    func didSet() {
+        registrar.didSet(self, keyPath: \.self)
     }
 
     func cancel() {

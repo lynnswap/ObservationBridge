@@ -175,10 +175,23 @@ struct ObservationRuntime: Sendable {
     typealias ChangeHandler = @Sendable (Change) -> Void
 
     func makeTrackingOperation(slot: ObservationScopeSlot, generation: UInt64) throws -> Operation {
-        try makeTrackingOperation { [weak slot] change in
+        let register = try makeTrackingOperation { [weak slot] change in
             let keyPath: AnyKeyPath?
             do {
                 keyPath = try change.changedKeyPath()
+                if keyPath == \ObservationCancellation.self {
+                    // The SPI exposes the tracking handle only during a callback.
+                    // Own a copy of the Sendable handle before the borrow ends.
+                    let handle = try change.tracking.copy().take(as: ObservationTracking.self)
+                    slot?.installCancellation(for: generation) { [weak slot, cancel] in
+                        do {
+                            try unsafe cancel.unsafeInvoke(on: handle)
+                        } catch {
+                            slot?.fail(error)
+                        }
+                    }
+                    return
+                }
             } catch {
                 let failure = change.cancelAfterFailure(error)
                 slot?.fail(failure)
@@ -191,6 +204,21 @@ struct ObservationRuntime: Sendable {
                 slot?.emitChange(kind: change.kind, keyPath: keyPath, generation: generation)
             } catch {
                 slot?.fail(error)
+            }
+        }
+
+        return { read in
+            let signal = ObservationCancellation()
+            try register {
+                read()
+                signal.recordAccess()
+            }
+            // Signal before any enclosing tracking scope installs its reads.
+            // Later cancellation must never mutate a dependency of that scope.
+            if case .single(_, .willSet) = function {
+                signal.willSet()
+            } else {
+                signal.didSet()
             }
         }
     }
