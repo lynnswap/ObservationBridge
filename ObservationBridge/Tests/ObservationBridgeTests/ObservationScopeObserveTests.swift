@@ -1,4 +1,3 @@
-import Dispatch
 import Observation
 import Synchronization
 import Testing
@@ -1262,24 +1261,36 @@ final class ObservationScopeObserveTests {
     }
 
     @Test
+    func samplerRegisteredDuringCancelledInitialPassReceivesItsRender() async {
+        let delivery = ObservationDelivery()
+        let rendered = RenderedValue(0)
+        #expect(delivery.beginDelivery())
+        delivery.cancel()
+        let values = await delivery.values { rendered.value }
+
+        rendered.set(1)
+        let completion = delivery.endDelivery()
+        delivery.finish()
+        await completion.sampleAndFinish()
+        #expect(values.snapshot() == [1])
+        #expect(!values.isActive)
+    }
+
+    @Test
     func eventCancelStopsObservationDuringInitialPass() async {
         let model = CounterModel()
         let observations = ObservationScope()
         let rendered = RenderedValue(PortableObservationTracking.Event.Kind.didSet)
         defer { observations.cancelAll() }
 
-        let resume = DispatchSemaphore(value: 0)
         let delivery = observations.observe(model) { event, model in
             _ = model.value
             event.cancel()
-            #expect(resume.wait(timeout: .now() + 10) == .success)
             rendered.set(event.kind)
         }
-        #expect(await waitUntilCondition { !delivery.isActive })
         let kinds = await delivery.values {
             rendered.value
         }
-        resume.signal()
         var cursor = ObservedValuesCursor(kinds)
 
         #expect(await cursor.next() == .initial)

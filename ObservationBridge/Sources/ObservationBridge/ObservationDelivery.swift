@@ -261,16 +261,14 @@ final class ObservationDelivery: Sendable {
             }
 
             state.hasDelivered = true
-            state.deliveryGeneration &+= 1
-            let generation = state.deliveryGeneration
-
             guard !state.samplers.isEmpty else {
                 state.activeDeliveries -= 1
-                return (true, generation, false)
+                return (true, state.deliveryGeneration, false)
             }
 
+            state.deliveryGeneration &+= 1
             state.completedDeliveriesAwaitingSampling += 1
-            return (true, generation, true)
+            return (true, state.deliveryGeneration, true)
         }
 
         if delivery.isActive, !delivery.needsSampling {
@@ -373,54 +371,38 @@ final class ObservationDelivery: Sendable {
 }
 
 final class ObservationDeliveryCompletionQueue: Sendable {
-    private struct State: Sendable {
-        var completions: [ObservationDeliveryCompletion] = []
-        var isDraining = false
-    }
-
-    private let state = Mutex(State())
+    // Each observation has one serial runner. Only passes with samplers
+    // advance the generation, so all generations through the latest are due.
+    private let latest = Mutex<UInt64?>(nil)
 
     func enqueue(_ completion: ObservationDeliveryCompletion) {
         guard completion.needsSampling else { return }
-        let shouldStartDrain = state.withLock { state in
-            state.completions.append(completion)
-            guard !state.isDraining else {
-                return false
-            }
-
-            state.isDraining = true
-            return true
+        let shouldStart = latest.withLock { latest in
+            defer { latest = completion.generation }
+            return latest == nil
         }
-
-        if shouldStartDrain {
+        if shouldStart {
             Task {
-                await drain()
+                var generation = completion.generation
+                repeat {
+                    await completion.delivery.sampleActiveDeliveryAndFinish(generation: generation)
+                    let finished = latest.withLock { latest in
+                        guard latest == generation else { return false }
+                        latest = nil
+                        return true
+                    }
+                    if finished { return }
+                    generation &+= 1
+                } while true
             }
-        }
-    }
-
-    private func nextCompletion() -> ObservationDeliveryCompletion? {
-        state.withLock { state in
-            guard !state.completions.isEmpty else {
-                state.isDraining = false
-                return nil
-            }
-
-            return state.completions.removeFirst()
-        }
-    }
-
-    private func drain() async {
-        while let completion = nextCompletion() {
-            await completion.sampleAndFinish()
         }
     }
 }
 
 struct ObservationDeliveryCompletion: Sendable {
-    private let delivery: ObservationDelivery
+    fileprivate let delivery: ObservationDelivery
     private let isActive: Bool
-    private let generation: UInt64
+    fileprivate let generation: UInt64
     fileprivate let needsSampling: Bool
 
     fileprivate init(
