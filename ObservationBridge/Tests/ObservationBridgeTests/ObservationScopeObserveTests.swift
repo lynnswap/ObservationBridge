@@ -473,6 +473,26 @@ final class ObservationScopeObserveTests {
 
     @MainActor
     @Test
+    func didSetDuringWillSetDeliveryStillRendersTheCommittedValue() async {
+        let model = CounterModel()
+        let registrar = ObservationRegistrar()
+        let rendered = RenderedValue<[String]>([])
+        let token = withPortableContinuousObservation(options: [.willSet, .didSet]) { event in
+            registrar.access(model, keyPath: \CounterModel.value)
+            rendered.set(rendered.value + ["\(event.kind):\(model.value)"])
+            if event.kind == .willSet {
+                model.value = 1
+                registrar.didSet(model, keyPath: \CounterModel.value)
+            }
+        }
+        let passes = await token.values { rendered.value }
+        registrar.willSet(model, keyPath: \CounterModel.value)
+        #expect(await passes.waitUntilValue(["initial:0", "willSet:0", "didSet:1"]))
+        token.cancel()
+    }
+
+    @MainActor
+    @Test
     func didSetTrackingIsCancelledAfterEachChange() async {
         let model = MainActorCounterModel()
         let rendered = RenderedValue(ScopePass(kind: .initial, value: -1, isEnabled: false))
@@ -1630,6 +1650,28 @@ final class ObservationScopeObserveTests {
         #expect(await cursor.next() == 0)
         await MainActor.run { model.value = 1 }
         #expect(await cursor.next() == 1)
+    }
+
+    @Test
+    func nonisolatedCallbackDoesNotRetainTheActorStoringItsToken() async {
+        actor Owner {
+            var token: PortableObservationTracking.Token?
+
+            func start(_ model: CounterModel) {
+                let read: @Sendable (borrowing PortableObservationTracking.Event) -> Void = { _ in
+                    _ = model.value
+                }
+                token = withPortableContinuousObservation(apply: read)
+            }
+        }
+        let weakOwner = WeakBox<Owner>()
+        let model = CounterModel()
+        do {
+            let owner = Owner()
+            weakOwner.value = owner
+            await owner.start(model)
+        }
+        #expect(await waitUntilCondition { weakOwner.value == nil })
     }
 
     @Test

@@ -69,11 +69,27 @@ final class ObservationScopeSlot: Sendable {
             try deliver(callback, options: options, runtime: runtime)
         }
         while await waitForChange() {
+            // With both notifications the original registration is still
+            // listening for didSet. Keep it until the write has completed,
+            // including when the writer finishes during this callback.
+            if options.contains([.willSet, .didSet]), let pending = takeWillSet() {
+                callback(PortableObservationTracking.Event(
+                    kind: pending.kind, keyPath: pending.keyPath, slot: self
+                ))
+                continue
+            }
             if #available(anyAppleOS 27.0, *), let isolation, delivery.isActive {
                 await startNative(isolation: isolation, callback: callback, options: options)
                 return
             }
             try deliver(callback, options: options, runtime: runtime)
+        }
+    }
+
+    private func takeWillSet() -> PendingEvent? {
+        state.withLock { state in
+            guard state.pending?.kind == .willSet else { return nil }
+            return state.pending.take()
         }
     }
 

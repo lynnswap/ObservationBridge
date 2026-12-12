@@ -23,13 +23,15 @@ public func withPortableContinuousObservation(
     @_inheritActorContext apply: @escaping @isolated(any) @Sendable (borrowing PortableObservationTracking.Event) -> Void,
     _ currentIsolation: isolated (any Actor)? = #isolation
 ) -> PortableObservationTracking.Token {
-    let isolation = apply.isolation ?? currentIsolation
+    // A nonisolated callback can start inline without retaining the caller's
+    // actor in the task that waits for future changes.
+    let isolation = apply.isolation
     let callback = ObservationCallback(apply, trackingIsolation: isolation)
     let slot = ObservationScopeSlot(delivery: callback.delivery)
     let token = PortableObservationTracking.Token(delivery: callback.delivery) { slot.cancel() }
     do {
         let runtime = try ObservationRuntime.Mode(options).map { try ObservationRuntime($0, using: .shared) }
-        let startsInline = isolation.map(ObjectIdentifier.init) == currentIsolation.map(ObjectIdentifier.init)
+        let startsInline = isolation == nil || isolation.map(ObjectIdentifier.init) == currentIsolation.map(ObjectIdentifier.init)
         if startsInline {
             try slot.deliver(callback, options: options, runtime: runtime)
         }
