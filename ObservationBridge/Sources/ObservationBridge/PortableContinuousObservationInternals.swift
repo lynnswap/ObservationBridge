@@ -62,15 +62,15 @@ final class ObservationScopeSlot: Sendable {
             guard state.contains(registration) else { return nil }
             if kind == .didSet {
                 state.awaitingDidSet.removeValue(forKey: ObjectIdentifier(registration))
+                if state.current === registration { state.current = nil }
             } else if registration !== state.current {
                 return nil
-            }
-            // A writer can still be returning from willSet after another
-            // writer has completed the registration. Preserve that final event.
-            if let pending = state.pending, pending.kind != .willSet { return nil }
-            if kind == .willSet {
+            } else if kind == .willSet {
                 state.awaitingDidSet[ObjectIdentifier(registration)] = registration
             }
+            // Coalesce the callback only after recording outstanding writes.
+            // Another registration can finish while this one is still open.
+            if let pending = state.pending, pending.kind != .willSet { return nil }
             state.pending = PendingEvent(kind: kind, keyPath: keyPath)
             defer { state.continuation = nil }
             return state.continuation

@@ -500,8 +500,8 @@ final class ObservationScopeObserveTests {
     }
 
     @MainActor
-    @Test
-    func overlappingWritesCompleteAfterTheCallbackChangesDependencies() async {
+    @Test(arguments: [false, true])
+    func overlappingWritesCompleteAfterTheCallbackChangesDependencies(coalesce: Bool) async {
         let model = CounterModel()
         let registrar = ObservationRegistrar()
         let rendered = RenderedValue("")
@@ -519,9 +519,14 @@ final class ObservationScopeObserveTests {
         #expect(await cursor.next() == "initial:false")
         registrar.willSet(model, keyPath: \CounterModel.value)
         #expect(await cursor.next() == "willSet:false")
-        registrar.willSet(model, keyPath: \CounterModel.secondaryValue)
-        #expect(await cursor.next() == "willSet:true")
-        registrar.didSet(model, keyPath: \CounterModel.value)
+        if coalesce {
+            registrar.didSet(model, keyPath: \CounterModel.value)
+            registrar.willSet(model, keyPath: \CounterModel.secondaryValue)
+        } else {
+            registrar.willSet(model, keyPath: \CounterModel.secondaryValue)
+            #expect(await cursor.next() == "willSet:true")
+            registrar.didSet(model, keyPath: \CounterModel.value)
+        }
         #expect(await cursor.next() == "didSet:false")
         registrar.didSet(model, keyPath: \CounterModel.secondaryValue)
         #expect(await cursor.next() == "didSet:true")
