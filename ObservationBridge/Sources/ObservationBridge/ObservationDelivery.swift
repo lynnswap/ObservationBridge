@@ -3,20 +3,27 @@ import Synchronization
 extension PortableObservationTracking {
     /// A token that keeps a portable continuous observation alive.
     ///
-    /// Store the token while you need updates. Calling ``cancel()`` consumes
-    /// it. The observation also stops when the token goes out of scope.
-    /// Tests can attach samplers with ``values(_:)`` to wait for rendered values.
-    public struct Token: ~Copyable, Sendable {
+    /// Copies share the same observation. Call ``cancel()`` on any copy or
+    /// release the last copy to stop observing.
+    public struct Token: Sendable {
+        private final class Storage: Sendable {
+            let cancel: @Sendable () -> Void
+
+            init(cancel: @escaping @Sendable () -> Void) {
+                self.cancel = cancel
+            }
+
+            deinit {
+                cancel()
+            }
+        }
+
         let delivery: ObservationDelivery
-        private let cancelOperation: @Sendable () -> Void
+        private let storage: Storage
 
         init(delivery: ObservationDelivery, cancel: @escaping @Sendable () -> Void) {
             self.delivery = delivery
-            cancelOperation = cancel
-        }
-
-        deinit {
-            cancelOperation()
+            storage = Storage(cancel: cancel)
         }
 
         /// The first startup or runtime tracking failure, or nil if none has occurred.
@@ -30,12 +37,10 @@ extension PortableObservationTracking {
             delivery.isActive
         }
 
-        /// Consumes this token and stops observing new changes.
-        ///
-        /// Cancelling before the initial pass begins can prevent it from running.
-        /// A pending change can still run once.
-        public consuming func cancel() {
-            _ = consume self
+        /// Stops the observation for all copies. Repeated calls have no effect.
+        /// An already triggered change can still run once.
+        public func cancel() {
+            storage.cancel()
         }
 
         /// Samples a value after each completed observation delivery.

@@ -68,7 +68,7 @@ extension PortableObservationTracking {
         private enum Source {
             case backport(AnyKeyPath?, ObservationScopeSlot)
             case tracking(ObservationRuntime.Change, OneShotTracking)
-            case native(UnsafeRawPointer, ObservationDelivery?)
+            case native(UnsafeRawPointer, ObservationScopeSlot?)
         }
 
         private let source: Source
@@ -84,15 +84,15 @@ extension PortableObservationTracking {
         }
 
         @available(anyAppleOS 27.0, *)
-        private init(kind: Kind, native: UnsafePointer<ObservationTracking.Event>, delivery: ObservationDelivery?) {
+        private init(kind: Kind, native: UnsafePointer<ObservationTracking.Event>, slot: ObservationScopeSlot?) {
             self.kind = kind
-            source = unsafe .native(UnsafeRawPointer(native), delivery)
+            source = unsafe .native(UnsafeRawPointer(native), slot)
         }
 
         @available(anyAppleOS 27.0, *)
         static func deliver(
             _ event: borrowing ObservationTracking.Event,
-            delivery: ObservationDelivery? = nil,
+            slot: ObservationScopeSlot? = nil,
             to callback: (borrowing Event) -> Void
         ) {
             let kind: Kind
@@ -107,7 +107,7 @@ extension PortableObservationTracking {
             // The native type is unavailable on older OSes. The borrowed, noncopyable
             // wrapper keeps this type-erased pointer inside the native callback.
             withUnsafePointer(to: event) { pointer in
-                unsafe callback(Event(kind: kind, native: pointer, delivery: delivery))
+                unsafe callback(Event(kind: kind, native: pointer, slot: slot))
             }
         }
 
@@ -145,10 +145,10 @@ extension PortableObservationTracking {
                 slot.cancel()
             case .tracking(let change, let tracking):
                 tracking.cancel(change)
-            case .native(let pointer, let delivery):
+            case .native(let pointer, let slot):
                 if #available(anyAppleOS 27.0, *) {
                     unsafe pointer.assumingMemoryBound(to: ObservationTracking.Event.self).pointee.cancel()
-                    delivery?.cancel()
+                    slot?.cancel()
                 }
             }
         }

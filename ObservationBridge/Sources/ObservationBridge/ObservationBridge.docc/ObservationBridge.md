@@ -11,17 +11,16 @@ The returned ``PortableObservationTracking/TrackingResult`` exposes the value
 through `value` and any tracking failure through `error`. Only the read itself
 can throw. You can discard the result and still receive notifications.
 
-Start a continuous observation with ``withPortableContinuousObservation(options:apply:)``
+Start a continuous observation with ``withPortableContinuousObservation(options:apply:_:)``
 and read the observable properties you want to track in its callback. Retain the
 returned ``PortableObservationTracking/Token`` for as long as you need updates.
-Pass `.didSet` to observe changes after a mutation. The callback runs on its
-inferred or explicitly specified actor. The first callback runs asynchronously.
+The first callback runs synchronously unless it explicitly requests another
+actor. Mutation notifications default to `.didSet`.
 
-On OS 27 and later, both functions use Swift's native observation APIs.
-Earlier systems resolve private Observation APIs through ABIBridge. One-shot
-tracking performs lookup synchronously. Continuous observation prepares on
-a worker. Call ``PortableObservationTracking/prepare()`` in advance to avoid
-the initial lookup during a synchronous read.
+Continuous mutation tracking uses ABIBridge on all supported systems to
+capture the first triggering key path. One-shot tracking uses the native API
+on OS 27 and later. Call ``PortableObservationTracking/prepare()`` in advance to
+move private API lookup off the calling thread.
 
 If a required symbol is missing, debug builds stop at an assertion. In
 release builds, one-shot tracking returns the read's value and records the
@@ -52,7 +51,7 @@ values.
 
 ### Continuous observation
 
-- ``withPortableContinuousObservation(options:apply:)``
+- ``withPortableContinuousObservation(options:apply:_:)``
 - ``PortableObservationTracking/Token``
 
 ### Options and events

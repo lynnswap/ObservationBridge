@@ -1,9 +1,11 @@
 # ObservationBridge
 
-ObservationBridge backports Swift's one-shot and continuous observation APIs.
-On OS 27 and later, both use the native implementation. Earlier systems support
-`.willSet` and `.didSet` through private Observation APIs resolved at runtime
-by ABIBridge. The `.deinit` option requires OS 27.
+ObservationBridge supports one-shot and continuous observation. Continuous
+observation runs its first pass synchronously on the caller's actor and uses
+ABIBridge for initial mutation tracking on all systems. On OS 27 and later,
+Swift handles further updates for actor-isolated callbacks.
+One-shot tracking uses the native API on OS 27 and later. Both APIs support
+`.deinit` on OS 27 and later.
 
 If ABIBridge can't resolve a required Observation symbol, debug builds stop
 at an assertion. In release builds, check `result.error` for one-shot tracking
@@ -94,17 +96,16 @@ final class CounterViewController: UIViewController {
 }
 ```
 
-The first callback runs asynchronously on the callback's actor. Changes made
-before that pass are reflected in its initial reads. If your view needs content
-before `bindModel()` returns, render the current state explicitly.
+The first callback renders the title and registers its reads before
+`bindModel()` returns. You can omit `options: .didSet`. If a callback explicitly
+requests a different actor, its first pass runs asynchronously on that actor.
 
-Set `observation = nil` to stop observing. A change that already woke the
-observer may still produce one last callback.
+Call `observation?.cancel()` to stop all copies of the token, or release the
+last copy. A pending change can still produce one final callback.
 
-On earlier systems the first continuous observation uses ABIBridge to prepare
-the private APIs on a worker. You can warm them up with
-`try await PortableObservationTracking.prepare()`. Check `observation?.error`
-if an observation stops because preparation or tracking failed.
+The first mutation observation can block while resolving private APIs.
+Call `try await PortableObservationTracking.prepare()` in advance to warm up
+the runtime. Check `observation?.error` if tracking stops unexpectedly.
 
 ## Documentation
 

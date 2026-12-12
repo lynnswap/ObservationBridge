@@ -1,9 +1,11 @@
 # Continuous Observation Compatibility Investigation
 
-ObservationBridge uses the native continuous API on OS 27 and later. Earlier
-systems use the private `withObservationTracking` overloads for `.willSet`,
-`.didSet`, or both. Those overloads lack a registrar deinitialization callback,
-so the `.deinit` option requires OS 27.
+ObservationBridge uses private Observation overloads through ABIBridge to
+register mutations synchronously and capture the exact triggering key path.
+On OS 27 and later, native one-shot tracking also supplies `.deinit` events.
+For actor-isolated callbacks, Swift's native continuous observation handles
+the first pending change and tracks subsequent reads. The first native pass
+delivers the pending event so the client sees only one initial callback.
 
 ## Investigation Scope
 
@@ -22,10 +24,10 @@ The relevant files are:
 
 ## Initial Pass
 
-Both APIs schedule the initial pass on the callback's actor. On the same
-actor, a write before the caller yields changes what the initial pass reads.
-Only properties read by that pass can trigger the next callback. Releasing
-the token before the pass starts can prevent delivery altogether.
+The native API schedules the first callback asynchronously. The portable
+API registers its reads synchronously on the caller's actor. A write before
+the caller yields can therefore trigger a second pass. A callback explicitly
+isolated to a different actor starts asynchronously on that actor.
 
 ## Native Continuous Observation Model
 

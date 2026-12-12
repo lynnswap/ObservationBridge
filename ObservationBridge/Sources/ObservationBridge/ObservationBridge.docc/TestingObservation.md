@@ -4,8 +4,7 @@ Wait for values rendered by an observation callback in tests.
 
 Use `values` in tests to record a sample after each observation callback
 finishes. Run the callback and the mutations on the same actor. Wait for
-the first sample before changing the model so the initial pass has time to
-register its reads.
+the first sample if your test needs to check the initial render.
 
 Sampling runs asynchronously. A slow sampler can see a later render if the
 model changes again before it reads the view. To check each intermediate

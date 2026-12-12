@@ -3,28 +3,8 @@ import Foundation
 import Synchronization
 @testable import ObservationBridge
 
-// The test scope owns each token while tests inspect its delivery.
-final class TestObservation: Sendable {
-    private let token: Mutex<PortableObservationTracking.Token?>
-    private let delivery: ObservationDelivery
-
-    init(_ token: consuming PortableObservationTracking.Token) {
-        delivery = token.delivery
-        self.token = Mutex(consume token)
-    }
-
-    var isActive: Bool { delivery.isActive }
+extension PortableObservationTracking.Token {
     var isIdleAfterCompletedDelivery: Bool { delivery._isIdleAfterCompletedDeliveryForTesting }
-
-    func cancel() {
-        token.withLock { $0 = nil }
-    }
-
-    func values<Value: Sendable>(
-        @_inheritActorContext _ sample: @escaping @isolated(any) @Sendable () -> Value
-    ) async -> ObservedValues<Value> {
-        await delivery.values(sample)
-    }
 }
 
 final class ObservationScope: @unchecked Sendable {
@@ -36,7 +16,7 @@ final class ObservationScope: @unchecked Sendable {
 
     private struct State: Sendable {
         var cancellationGeneration: UInt64 = 0
-        var tokens: [ID: TestObservation] = [:]
+        var tokens: [ID: PortableObservationTracking.Token] = [:]
     }
 
     private let storage = Mutex(State())
@@ -50,17 +30,17 @@ final class ObservationScope: @unchecked Sendable {
         _fileID: StaticString = #fileID,
         _line: UInt = #line,
         _column: UInt = #column
-    ) -> TestObservation {
+    ) -> PortableObservationTracking.Token {
         let pipeline = TestObservationScopePipeline(owner: owner, apply: apply)
         let cancellationGeneration = storage.withLock { state in
             state.cancellationGeneration
         }
-        let token = TestObservation(withPortableContinuousObservation(options: options) { event in
+        let token = withPortableContinuousObservation(options: options) { event in
             currentIsolation?.assertIsolated()
             pipeline.apply(event: event)
-        })
+        }
         let id = ID(fileID: "\(_fileID)", line: _line, column: _column)
-        let insertion = storage.withLock { state -> (replaced: TestObservation?, shouldCancel: Bool) in
+        let insertion = storage.withLock { state -> (replaced: PortableObservationTracking.Token?, shouldCancel: Bool) in
             guard state.cancellationGeneration == cancellationGeneration else {
                 return (nil, true)
             }

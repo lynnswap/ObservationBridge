@@ -119,7 +119,7 @@ final class ObservationScopeObserveTests {
 
     @MainActor
     @Test
-    func discardedPortableObservationTokenCancelsBeforeInitialPass() async {
+    func discardedPortableObservationTokenDeliversInitialPassAndReleasesCallback() async {
         let rendered = RenderedValue(false)
         let capture = WeakBox<CounterModel>()
         do {
@@ -131,7 +131,7 @@ final class ObservationScopeObserveTests {
             }
         }
         #expect(await waitUntilMainActorCondition { capture.value == nil })
-        #expect(!rendered.value)
+        #expect(rendered.value)
     }
 
     @MainActor
@@ -181,7 +181,7 @@ final class ObservationScopeObserveTests {
 
     @MainActor
     @Test
-    func initialPassReadsPropertiesWhenTheActorResumes() async {
+    func initialPassTracksWritesBeforeTheCallerYields() async {
         let model = MainActorCounterModel()
         let rendered = RenderedValue(ScopePass(kind: .initial, value: -1, isEnabled: false))
 
@@ -195,23 +195,22 @@ final class ObservationScopeObserveTests {
                 )
             )
         }
-        #expect(rendered.value == ScopePass(kind: .initial, value: -1, isEnabled: false))
+        #expect(rendered.value == ScopePass(kind: .initial, value: 0, isEnabled: false))
 
         model.value = 3
         let passes = await token.values {
             MainActor.assertIsolated()
             return rendered.value
         }
-        var cursor = ObservedValuesCursor(passes)
 
-        #expect(await cursor.next() == ScopePass(kind: .initial, value: 3, isEnabled: false))
+        #expect(await passes.waitUntilValue(ScopePass(kind: .didSet, value: 3, isEnabled: false)))
 
         model.value = 1
-        #expect(await cursor.next() == ScopePass(kind: .didSet, value: 1, isEnabled: false))
+        #expect(await passes.waitUntilValue(ScopePass(kind: .didSet, value: 1, isEnabled: false)))
         #expect(passes.latestValue == ScopePass(kind: .didSet, value: 1, isEnabled: false))
 
         model.isEnabled = true
-        #expect(await cursor.next() == ScopePass(kind: .didSet, value: 1, isEnabled: true))
+        #expect(await passes.waitUntilValue(ScopePass(kind: .didSet, value: 1, isEnabled: true)))
         #expect(passes.latestValue == ScopePass(kind: .didSet, value: 1, isEnabled: true))
     }
 
@@ -280,7 +279,7 @@ final class ObservationScopeObserveTests {
     }
 
     @Test
-    func deliveryValuesSampleScheduledInitialRender() async {
+    func deliveryValuesSampleSynchronousInitialRender() async {
         let model = CounterModel()
         let observations = ObservationScope()
         let rendered = RenderedValue(-1)
@@ -573,6 +572,32 @@ final class ObservationScopeObserveTests {
         model.child = nil
         #expect(await waitUntilCondition { weakChild.value == nil })
         #expect(await cursor.next() == .deinit)
+    }
+
+    @Test
+    @available(anyAppleOS 27.0, *)
+    @MainActor
+    func continuousTrackingRearmsAfterMutationAndDeinit() async {
+        let model = CounterModel()
+        let child = WeakChildProbeModelBox()
+        var owner: ChildProbeModel? = ChildProbeModel(value: 1)
+        child.value = owner
+        let rendered = RenderedValue<[String]>([])
+        let token = withPortableContinuousObservation(options: [.didSet, .deinit]) { event in
+            _ = child.value?.value
+            rendered.set(rendered.value + ["\(event.kind):\(model.value):\(event.matches(\CounterModel.value))"])
+        }
+        let passes = await token.values { rendered.value }
+        model.value = 1
+        let beforeRelease = ["initial:0:false", "didSet:1:true"]
+        #expect(await passes.waitUntilValue(beforeRelease))
+
+        withExtendedLifetime(owner) {}
+        owner = nil
+        #expect(await passes.waitUntilValue(beforeRelease + ["deinit:1:false"]))
+        model.value = 2
+        #expect(await passes.waitUntilValue(beforeRelease + ["deinit:1:false", "didSet:2:true"]))
+        token.cancel()
     }
 
     @Test
@@ -1543,7 +1568,7 @@ final class ObservationScopeObserveTests {
     func ownerDeinitDoesNotCancelScopeOwnedDelivery() async {
         let observations = ObservationScope()
         let weakModel = WeakDeinitProbeModelBox()
-        var delivery: TestObservation?
+        var delivery: PortableObservationTracking.Token?
 
         do {
             let model = DeinitProbeCounterModel {}
@@ -1568,12 +1593,14 @@ final class ObservationScopeObserveTests {
         let model = MainActorNonSendablePayloadModel()
         let rendered = RenderedValue(-1)
 
-        let token = withPortableContinuousObservation(options: .didSet) { _ in
+        let token = withPortableContinuousObservation { _ in
             MainActor.assertIsolated()
             rendered.set(model.payload.value)
         }
 
-        let values = await token.values {
+        #expect(rendered.value == 0)
+        let other = token
+        let values = await other.values {
             MainActor.assertIsolated()
             return rendered.value
         }
@@ -1584,6 +1611,10 @@ final class ObservationScopeObserveTests {
 
         model.payload = NonSendablePayload(value: 2)
         #expect(await cursor.next() == 2)
+        other.cancel()
+        #expect(!token.isActive)
+        token.cancel()
+        #expect(other.error == nil)
         #expect(values.snapshot() == [0, 2])
     }
 
@@ -1641,7 +1672,7 @@ private enum ReplacementReadTarget {
 }
 
 private struct RenderedObservation<Value: Sendable>: Sendable {
-    let delivery: TestObservation
+    let delivery: PortableObservationTracking.Token
     let values: ObservedValues<Value>
 }
 
@@ -1664,9 +1695,9 @@ private final class RenderedValue<Value: Sendable>: @unchecked Sendable {
 }
 
 private final class DeliveryCancellationProbe: @unchecked Sendable {
-    private let storage = Mutex<TestObservation?>(nil)
+    private let storage = Mutex<PortableObservationTracking.Token?>(nil)
 
-    func set(_ delivery: TestObservation) {
+    func set(_ delivery: PortableObservationTracking.Token) {
         storage.withLock { storedDelivery in
             storedDelivery = delivery
         }
@@ -1779,13 +1810,14 @@ private func installReplacingObservation(
 
 private actor CustomActorObservationProbe {
     private let rendered = RenderedValue(-1)
-    private var tokens: [TestObservation] = []
+    private var tokens: [PortableObservationTracking.Token] = []
 
     func observe(_ model: CounterModel) async -> RenderedObservation<Int> {
-        let token = TestObservation(withPortableContinuousObservation(options: .didSet) { _ in
+        let token = withPortableContinuousObservation { _ in
             self.preconditionIsolated()
             self.rendered.set(model.value)
-        })
+        }
+        #expect(rendered.value == 0)
         tokens.append(token)
 
         let values = await token.values {
@@ -1804,15 +1836,16 @@ private actor CustomActorObservationProbe {
 }
 
 private actor CustomActorOwnedObservationProbe {
-    private let model = CounterModel()
+    private let model = PlainCounterModel()
     private let rendered = RenderedValue(-1)
-    private var tokens: [TestObservation] = []
+    private var tokens: [PortableObservationTracking.Token] = []
 
     func observe() async -> RenderedObservation<Int> {
-        let token = TestObservation(withPortableContinuousObservation(options: .didSet) { _ in
+        let token = withPortableContinuousObservation { _ in
             self.preconditionIsolated()
             self.rendered.set(self.model.value)
-        })
+        }
+        #expect(rendered.value == 0)
         tokens.append(token)
 
         let values = await token.values {

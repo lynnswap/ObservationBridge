@@ -117,11 +117,11 @@ func runRandomizedObservationStress(
                 group.addTask {
                     var rng = StressRNG(seed: workerSeed)
                     let model = LockedCounterModel()
-                    let observedFlag = Mutex(false)
+                    let deliveries = Mutex(0)
                     let token = register(model) { _ in
-                        observedFlag.withLock { $0 = true }
+                        deliveries.withLock { $0 += 1 }
                     }
-                    let initial = await token.values { observedFlag.withLock { $0 } }
+                    let initial = await token.values { deliveries.withLock { $0 > 0 } }
                     guard await initial.waitUntilValue(true) else {
                         let reason = token.error.map { String(describing: $0) } ?? "initial observation timed out"
                         await failureRecorder.record(reason)
@@ -146,6 +146,14 @@ func runRandomizedObservationStress(
                             swapOrder: swapOrder
                         )
                         let expected = Set([first, second])
+                        // Coalescing can reduce the delivery count, but a late
+                        // notification must never multiply registrations.
+                        let writes = (iteration + 1) * 2
+                        let count = deliveries.withLock { $0 }
+                        if count > writes + 1 {
+                            await failureRecorder.record("worker=\(workerIndex), writes=\(writes), deliveries=\(count)")
+                            break
+                        }
                         if Set(values) != expected {
                             await failureRecorder.record(
                                 "worker=\(workerIndex), iteration=\(iteration), expected=\(expected), actual=\(values)"
