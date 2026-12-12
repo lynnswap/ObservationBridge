@@ -23,22 +23,21 @@ final class ObservationOptionsTests {
     ])
     func oneShotTrackingDeliversSelectedEventsSynchronously(options: PortableObservationTracking.Options) {
         struct Output: ~Copyable {
-            let value: Int
+            let count: Int
         }
 
         let model = CounterModel()
         let events = Mutex<[String]>([])
         var reads = 0
-        let output = withPortableObservationTracking(options: options) {
+        let result = withPortableObservationTracking(options: options) {
             reads += 1
-            return Output(value: model.value)
+            return Output(count: model.value)
         } onChange: { event in
             #expect(event.matches(\CounterModel.value) == true)
             #expect(event.matches(\CounterModel.secondaryValue) == false)
             events.withLock { $0.append("\(event.kind):\(model.value)") }
         }
 
-        #expect(output.value == 0)
         #expect(events.withLock { $0.isEmpty })
         model.secondaryValue = 1
         #expect(events.withLock { $0.isEmpty })
@@ -51,7 +50,53 @@ final class ObservationOptionsTests {
 
         model.value = 2
         #expect(events.withLock { $0 } == expected)
+        #expect(result.error == nil)
+        let output = result.value
+        #expect(output.count == 0)
         #expect(reads == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func trackingFailureReturnsTheReadExactlyOnce(afterRead: Bool) {
+        enum Failure: Error { case lookup, invocation }
+        var reads = 0
+        let result = trackOnce {
+            reads += 1
+            return reads
+        } onChange: { _ in
+            Issue.record("Failed tracking must not deliver changes")
+        } makeTrackingOperation: { _ in
+            guard afterRead else { throw Failure.lookup }
+            return { read in
+                read()
+                throw Failure.invocation
+            }
+        }
+
+        #expect(reads == 1)
+        #expect(result.value == 1)
+        #expect(result.error as? Failure == (afterRead ? .invocation : .lookup))
+    }
+
+    @Test
+    func keepingTheResultReleasesCallbackCapturesAfterDelivery() {
+        let model = CounterModel()
+        let capture = WeakChildProbeModelBox()
+        func observe() -> PortableObservationTracking.TrackingResult<Int> {
+            let child = ChildProbeModel(value: 0)
+            capture.value = child
+            return withPortableObservationTracking(options: .didSet) {
+                model.value
+            } onChange: { _ in
+                child.value += 1
+            }
+        }
+
+        let result = observe()
+        #expect(capture.value != nil)
+        model.value = 1
+        #expect(capture.value == nil)
+        #expect(result.error == nil)
     }
 
     @Test
@@ -113,14 +158,15 @@ final class ObservationOptionsTests {
         let model = ChildContainerModel()
         model.child = ChildProbeModel(value: 7)
         let kinds = Mutex<[PortableObservationTracking.Event.Kind]>([])
-        let value = withPortableObservationTracking(options: .deinit) {
+        let result = withPortableObservationTracking(options: .deinit) {
             model.child?.value
         } onChange: { event in
             #expect(event.matches(\ChildProbeModel.value) == false)
             kinds.withLock { $0.append(event.kind) }
         }
-        #expect(value == 7)
+        #expect(result.value == 7)
         model.child = nil
         #expect(kinds.withLock { $0 } == [.deinit])
+        #expect(result.error == nil)
     }
 }

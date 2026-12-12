@@ -9,6 +9,10 @@ Use the notes for the version you are upgrading to.
 ObservationBridge now requires Swift 6.4 and watchOS 27 for ABIBridge 0.21.
 Other deployment targets are unchanged.
 
+- If you used the earlier one-shot API, read `result.value` from
+  `withPortableObservationTracking(options:_:onChange:)` and check
+  `result.error` for tracking failures. Discarding the result keeps the
+  observation active. The read preserves its original error type.
 - Pass `options: .didSet` where you previously omitted `options`. The start
   function now takes only `options` and `apply`. Swift infers isolation from
   the callback.
@@ -33,8 +37,9 @@ Other deployment targets are unchanged.
 - On OS 27 and later, `matches(_:)` uses the native event, and you can request
   `.deinit` notifications. Earlier systems support `.willSet` and `.didSet`.
 - Preparation is optional. `PortableObservationTracking.Error.notPrepared`
-  has been removed. Setup can fail asynchronously, so check `token.error`
-  when observation ends. See <doc:ContinuousObservation>.
+  has been removed. A lookup failure triggers an assertion in debug builds.
+  In release builds, continuous observation can fail asynchronously, so
+  check `token.error` when observation ends. See <doc:ContinuousObservation>.
 
 ## v0.12.0
 

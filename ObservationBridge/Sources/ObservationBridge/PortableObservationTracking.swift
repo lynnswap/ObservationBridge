@@ -1,10 +1,42 @@
 import Observation
 import Synchronization
 
-/// Tracks the observable properties read by `apply` and returns its result.
+extension PortableObservationTracking {
+    /// A synchronous read and the status of its one-shot observation.
+    ///
+    /// Discarding this result leaves tracking active.
+    @frozen
+    public struct TrackingResult<Value: ~Copyable>: ~Copyable {
+        /// The value returned by the read, even if tracking failed.
+        public let value: Value
+
+        /// The first tracking failure, including failures during event delivery.
+        ///
+        /// This can change after the read returns. Keep the result to check for
+        /// errors when matching a key path or cancelling a registration.
+        public var error: (any Swift.Error)? { failure?.error }
+
+        private let failure: TrackingFailure?
+
+        init(value: consuming Value, failure: TrackingFailure? = nil) {
+            self.value = value
+            self.failure = failure
+        }
+    }
+}
+
+extension PortableObservationTracking.TrackingResult: Copyable where Value: Copyable {}
+extension PortableObservationTracking.TrackingResult: Sendable where Value: Sendable & ~Copyable {}
+
+/// Tracks the observable properties read by `apply` and returns its value and tracking status.
 ///
 /// This function runs `apply` synchronously. If it throws, the same error is
 /// propagated and `onChange` won't run. An empty option set requests no events.
+///
+/// On earlier systems, the first call resolves private APIs synchronously.
+/// To prepare them in advance, call ``PortableObservationTracking/prepare()``.
+/// A lookup failure triggers an assertion in debug builds. In release builds,
+/// `apply` still runs once and the result reports the failure.
 ///
 /// `onChange` runs synchronously on the thread that triggers the event. With
 /// both mutation options, a change normally delivers `.willSet` and then
@@ -15,68 +47,110 @@ import Synchronization
 ///   - options: The notifications to observe. The `.deinit` option requires OS 27.
 ///   - apply: A synchronous operation that reads the properties to track.
 ///   - onChange: Receives a borrowed event for each requested notification.
-/// - Returns: The value returned by `apply`, which can be noncopyable.
+/// - Returns: A result containing the possibly noncopyable value and any tracking
+///   error. The observation continues if you discard the result.
+@discardableResult
 public func withPortableObservationTracking<Result: ~Copyable, Failure: Error>(
     options: PortableObservationTracking.Options,
     _ apply: () throws(Failure) -> Result,
     onChange: @escaping @Sendable (borrowing PortableObservationTracking.Event) -> Void
-) throws(Failure) -> Result {
+) throws(Failure) -> PortableObservationTracking.TrackingResult<Result> {
     if #available(anyAppleOS 27.0, *) {
-        return try Observation.withObservationTracking(options: options.native, apply) { event in
+        let value = try Observation.withObservationTracking(options: options.native, apply) { event in
             PortableObservationTracking.Event.deliver(event, to: onChange)
         }
+        return .init(value: value)
     }
 
     guard let mode = ObservationRuntime.Mode(options) else {
-        return try apply()
+        return .init(value: try apply())
     }
 
+    return try trackOnce(apply, onChange: onChange) { notify in
+        let runtime = try ObservationRuntime(mode, using: .shared)
+        return try runtime.makeTrackingOperation(onChange: notify)
+    }
+}
+
+func trackOnce<Value: ~Copyable, Failure: Error>(
+    _ apply: () throws(Failure) -> Value,
+    onChange: @escaping @Sendable (borrowing PortableObservationTracking.Event) -> Void,
+    makeTrackingOperation: (@escaping ObservationRuntime.ChangeHandler) throws -> ObservationRuntime.Operation
+) throws(Failure) -> PortableObservationTracking.TrackingResult<Value> {
     // The SPI accepts only nonthrowing bodies with copyable results. Keep the
     // actual result on the caller's stack and pass Void through the SPI.
-    var result: Swift.Result<Result, Failure>?
+    var result: Swift.Result<Value, Failure>?
     var failedRead: FailedRead?
-
-    typealias Handler = @Sendable (borrowing PortableObservationTracking.Event) -> Void
-    let callback = Mutex<Handler?>(nil)
-    @Sendable func notify(_ tracking: ObservationTracking, kind: PortableObservationTracking.Event.Kind) {
-        let handler = callback.withLock { $0 }
-        handler?(PortableObservationTracking.Event(kind: kind, tracking: tracking))
-        if handler == nil || kind == .didSet || mode != .both {
-            tracking.cancelPortableTracking()
-        }
-    }
-
-    // A registrar may notify a different thread before it has saved the IDs
-    // needed by cancel(). Publish the callback only after successful setup.
-    callback.withLock { handler in
-        func run() {
+    let tracking = OneShotTracking()
+    do {
+        let track = try makeTrackingOperation(tracking.notify)
+        try track {
             switch Swift.Result(catching: apply) {
             case .success(let value):
                 result = .success(value)
-                handler = onChange
+                tracking.start(onChange)
             case .failure(let error):
                 result = .failure(error)
                 failedRead = FailedRead()
             }
         }
-
-        switch mode {
-        case .willSet:
-            trackObservation(run, willSet: { notify($0, kind: .willSet) })
-        case .didSet:
-            trackObservation(run, didSet: { notify($0, kind: .didSet) })
-        case .both:
-            trackObservation(
-                run,
-                willSet: { notify($0, kind: .willSet) },
-                didSet: { notify($0, kind: .didSet) }
-            )
-        }
+    } catch {
+        tracking.fail(error)
     }
 
     failedRead?.cancel()
-    // All three SPI overloads run their body exactly once before returning.
-    return try result.take()!.get()
+    // A bridge failure can occur on either side of the synchronous read.
+    // Only perform an untracked read if the SPI never entered the body.
+    if let result = result.take() {
+        return .init(value: try result.get(), failure: tracking.failure)
+    }
+    return .init(value: try apply(), failure: tracking.failure)
+}
+
+// Keeping the result must not keep onChange or its captures alive.
+@usableFromInline
+final class TrackingFailure: Sendable {
+    private let first = Mutex<(any Error)?>(nil)
+
+    var error: (any Error)? { first.withLock { $0 } }
+
+    func record(_ error: any Error) {
+        first.withLock {
+            if $0 == nil { $0 = error }
+        }
+    }
+}
+
+final class OneShotTracking: Sendable {
+    typealias Handler = @Sendable (borrowing PortableObservationTracking.Event) -> Void
+
+    let failure = TrackingFailure()
+    private let callback = Mutex<Handler?>(nil)
+
+    func start(_ handler: @escaping Handler) {
+        callback.withLock { $0 = handler }
+    }
+
+    func fail(_ error: any Error) {
+        failure.record(error)
+        _ = callback.withLock { $0.take() }
+    }
+
+    func notify(_ change: ObservationRuntime.Change) {
+        let handler = callback.withLock { $0 }
+        handler?(PortableObservationTracking.Event(change: change, tracking: self))
+        if handler == nil || change.isFinal {
+            cancel(change)
+        }
+    }
+
+    func cancel(_ change: ObservationRuntime.Change) {
+        do {
+            try change.cancel()
+        } catch {
+            fail(error)
+        }
+    }
 }
 
 // The SPI always installs observers, even when apply throws. Only its callback
@@ -92,33 +166,4 @@ private struct FailedRead: Observable {
     func cancel() {
         registrar.withMutation(of: self, keyPath: \.self) {}
     }
-}
-
-// SwiftUI SPI exported by libswiftObservation. Keep the generic result and
-// ObservationTracking receiver conventions of the original declarations.
-@_silgen_name("$s11Observation04withA8Tracking_7willSetxxyXE_yAA0aC0VYbctlF")
-private func trackObservation<T>(
-    _ apply: () -> T,
-    willSet: @escaping @Sendable (ObservationTracking) -> Void
-) -> T
-
-@_silgen_name("$s11Observation04withA8Tracking_6didSetxxyXE_yAA0aC0VYbctlF")
-private func trackObservation<T>(
-    _ apply: () -> T,
-    didSet: @escaping @Sendable (ObservationTracking) -> Void
-) -> T
-
-@_silgen_name("$s11Observation04withA8Tracking_7willSet03didE0xxyXE_yAA0aC0VYbcyAFYbctlF")
-private func trackObservation<T>(
-    _ apply: () -> T,
-    willSet: @escaping @Sendable (ObservationTracking) -> Void,
-    didSet: @escaping @Sendable (ObservationTracking) -> Void
-) -> T
-
-extension ObservationTracking {
-    @_silgen_name("$s11Observation0A8TrackingV7changeds10AnyKeyPathCSgvg")
-    func portableChangedKeyPath() -> AnyKeyPath?
-
-    @_silgen_name("$s11Observation0A8TrackingV6cancelyyF")
-    func cancelPortableTracking()
 }

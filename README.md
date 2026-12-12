@@ -2,8 +2,13 @@
 
 ObservationBridge backports Swift's one-shot and continuous observation APIs.
 On OS 27 and later, both use the native implementation. Earlier systems support
-`.willSet` and `.didSet` through private Observation APIs. The `.deinit` option
-requires OS 27.
+`.willSet` and `.didSet` through private Observation APIs resolved at runtime
+by ABIBridge. The `.deinit` option requires OS 27.
+
+If ABIBridge can't resolve a required Observation symbol, debug builds stop
+at an assertion. In release builds, check `result.error` for one-shot tracking
+or `token.error` for continuous observation. Explicit preparation reports
+lookup failures by throwing.
 
 ## Requirements
 
@@ -32,21 +37,32 @@ final class Counter {
 }
 
 let counter = Counter()
-let initial = withPortableObservationTracking(options: [.willSet, .didSet]) {
+let result = withPortableObservationTracking(options: [.willSet, .didSet]) {
     counter.count
 } onChange: { event in
     print(event.kind)
 }
 
-print(initial)      // 0
-counter.count = 1   // willSet, then didSet
-counter.count = 2   // No further notifications
+print(result.value)   // 0
+counter.count = 1     // willSet, then didSet
+counter.count = 2     // No further notifications
+if let error = result.error {
+    print("Observation failed: \(error)")
+}
 ```
 
-Call `event.cancel()` during `.willSet` to skip `.didSet`. If the read throws,
-the function propagates that error without calling `onChange`. On earlier
-systems, one-shot tracking links directly to Swift's Observation SPI and
-requires no preparation.
+Discarding the result leaves tracking active. Call `event.cancel()` during
+`.willSet` to skip `.didSet`. Only the read itself can throw. If it does,
+the function propagates its error without calling `onChange`.
+
+In release builds, the read runs once even if tracking setup fails.
+Use `result.value` for the value and `result.error` for the first tracking
+failure. The error can also appear later when matching a key path or
+cancelling the observation.
+
+On earlier systems, one-shot tracking resolves private APIs synchronously.
+To move the initial lookup off the calling thread, call
+`try await PortableObservationTracking.prepare()` in advance.
 
 ### Observe continuously
 

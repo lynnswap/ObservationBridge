@@ -15,8 +15,8 @@ import Synchronization
 ///   - apply: The tracking callback. Read the properties you want to keep
 ///     observing on every pass, including the initial pass.
 /// - Returns: A noncopyable token that keeps the observation alive. On earlier
-///   systems, runtime preparation and tracking failures stop the observation
-///   and set `token.error`.
+///   systems, lookup failures trigger an assertion in debug builds. In release
+///   builds, preparation and tracking failures stop observation and set `token.error`.
 public func withPortableContinuousObservation(
     options: PortableObservationTracking.Options,
     @_inheritActorContext apply: @escaping @isolated(any) @Sendable (borrowing PortableObservationTracking.Event) -> Void
@@ -96,8 +96,10 @@ extension PortableObservationTracking {
 
     /// Prepares the private Observation entry points used on earlier systems.
     ///
-    /// Preparation is optional. Each observation resolves the entry points it needs
-    /// on a worker. On OS 27 and later, this method returns without any lookup.
+    /// Preparation is optional. Call this before the first synchronous read to
+    /// move initial lookup off the calling thread. Continuous observation already
+    /// performs lookup on a worker. On OS 27 and later, this returns immediately.
+    /// Lookup failures trigger an assertion in debug builds and throw in release builds.
     public static func prepare() async throws {
         if #available(anyAppleOS 27.0, *) { return }
         try await ABIRuntime.shared.prepare { runtime in
@@ -137,6 +139,15 @@ struct ObservationRuntime: Sendable {
     private let cancel: NativeSwiftMethod<() -> Void>
 
     init(_ mode: Mode, using runtime: ABIRuntime) throws {
+        do {
+            try self.init(resolving: mode, using: runtime)
+        } catch {
+            assertionFailure("Failed to resolve Observation SPI for \(mode): \(error)")
+            throw error
+        }
+    }
+
+    private init(resolving mode: Mode, using runtime: ABIRuntime) throws {
         let type = try runtime.resolveAndWait(.swift(.type("Observation.ObservationTracking")))
         changed = try type.resolveAndWait(.swift(.getter(
             "changed", as: (() -> AnyKeyPath?).self, receiverABI: .opaque(named: type.name)
@@ -168,16 +179,76 @@ struct ObservationRuntime: Sendable {
         }
     }
 
-    func makeTrackingOperation(slot: ObservationScopeSlot) throws -> (() -> Void) throws -> Void {
+    /// Valid only for the duration of the synchronous native callback.
+    struct Change {
+        let kind: PortableObservationTracking.Event.Kind
+        let isFinal: Bool
+        fileprivate let runtime: ObservationRuntime
+        fileprivate let tracking: NativeSwiftBorrowedValue
+
+        func changedKeyPath() throws -> AnyKeyPath? {
+            try unsafe runtime.changed.unsafeInvoke(on: tracking)
+        }
+
+        func cancel() throws {
+            try unsafe runtime.cancel.unsafeInvoke(on: tracking)
+        }
+
+        func cancelAfterFailure(_ operation: any Error) -> any Error {
+            do {
+                try cancel()
+                return operation
+            } catch {
+                return PortableObservationTracking.Error.cancellationFailed(
+                    operation: operation, cancellation: error
+                )
+            }
+        }
+    }
+
+    typealias Operation = (() -> Void) throws -> Void
+    typealias ChangeHandler = @Sendable (Change) -> Void
+
+    func makeTrackingOperation(slot: ObservationScopeSlot) throws -> Operation {
+        try makeTrackingOperation { [weak slot] change in
+            let keyPath: AnyKeyPath?
+            do {
+                keyPath = try change.changedKeyPath()
+            } catch {
+                let failure = change.cancelAfterFailure(error)
+                slot?.fail(failure)
+                return
+            }
+
+            do {
+                // A different actor can start the next pass as soon as we resume it.
+                if change.isFinal { try change.cancel() }
+                slot?.emitChange(kind: change.kind, keyPath: keyPath)
+            } catch {
+                slot?.fail(error)
+            }
+        }
+    }
+
+    func makeTrackingOperation(onChange: @escaping ChangeHandler) throws -> Operation {
         let install = NSLock()
+        func handler(_ kind: PortableObservationTracking.Event.Kind, isFinal: Bool) throws -> Handler {
+            try Handler { tracking in
+                // Wait for installation to finish, then release the lock before
+                // calling user code, which may trigger another mutation.
+                install.withLock {}
+                onChange(Change(kind: kind, isFinal: isFinal, runtime: self, tracking: tracking))
+            }
+        }
+
         let invoke: (Body) throws -> Void
         switch function {
         case .single(let function, let kind):
-            let onChange = try handler(kind, slot: slot, installation: install, cancelAfterChange: true)
-            invoke = { try unsafe function.unsafeInvoke($0, onChange) }
+            let notify = try handler(kind, isFinal: true)
+            invoke = { try unsafe function.unsafeInvoke($0, notify) }
         case .combined(let function):
-            let willSet = try handler(.willSet, slot: slot, installation: install, cancelAfterChange: false)
-            let didSet = try handler(.didSet, slot: slot, installation: install, cancelAfterChange: true)
+            let willSet = try handler(.willSet, isFinal: false)
+            let didSet = try handler(.didSet, isFinal: true)
             invoke = { try unsafe function.unsafeInvoke($0, willSet, didSet) }
         }
         return { apply in
@@ -192,42 +263,6 @@ struct ObservationRuntime: Sendable {
                 install.lock()
                 installing = true
             }, invoke)
-        }
-    }
-
-    private func handler(
-        _ kind: PortableObservationTracking.Event.Kind,
-        slot: ObservationScopeSlot,
-        installation: NSLock,
-        cancelAfterChange: Bool
-    ) throws -> Handler {
-        try Handler { [weak slot, changed, cancel] tracking in
-            let keyPath: AnyKeyPath?
-            do {
-                keyPath = try installation.withLock {
-                    try unsafe changed.unsafeInvoke(on: tracking)
-                }
-            } catch {
-                let operation = error
-                do {
-                    try unsafe cancel.unsafeInvoke(on: tracking)
-                    slot?.fail(operation)
-                } catch {
-                    slot?.fail(PortableObservationTracking.Error.cancellationFailed(
-                        operation: operation, cancellation: error
-                    ))
-                }
-                return
-            }
-            do {
-                // A different actor can start the next pass as soon as we resume it.
-                if cancelAfterChange {
-                    try unsafe cancel.unsafeInvoke(on: tracking)
-                }
-                slot?.emitChange(kind: kind, keyPath: keyPath)
-            } catch {
-                slot?.fail(error)
-            }
         }
     }
 }
