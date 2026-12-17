@@ -109,9 +109,9 @@ the runtime. Check `observation?.error` if tracking stops unexpectedly.
 
 ## Documentation
 
-See [DocC](https://lynnswap.github.io/ObservationBridge/documentation/observationbridge/)
+See [DocC](https://lynns-lab.github.io/ObservationBridge/documentation/observationbridge/)
 for API reference and detailed guides:
 
-- [Continuous observation, event timing, and key-path matching](https://lynnswap.github.io/ObservationBridge/documentation/observationbridge/continuousobservation)
-- [Testing observation delivery](https://lynnswap.github.io/ObservationBridge/documentation/observationbridge/testingobservation)
-- [Migration](https://lynnswap.github.io/ObservationBridge/documentation/observationbridge/migration)
+- [Continuous observation, event timing, and key-path matching](https://lynns-lab.github.io/ObservationBridge/documentation/observationbridge/continuousobservation)
+- [Testing observation delivery](https://lynns-lab.github.io/ObservationBridge/documentation/observationbridge/testingobservation)
+- [Migration](https://lynns-lab.github.io/ObservationBridge/documentation/observationbridge/migration)
