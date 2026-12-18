@@ -1,3 +1,5 @@
+import Darwin
+import ObjectiveC
 import Observation
 import Synchronization
 import Testing
@@ -15,6 +17,12 @@ private final class WeakDeinitProbeModelBox: @unchecked Sendable {
 
 @Suite(.serialized)
 final class ObservationScopeObserveTests {
+    @Test
+    func classEnumerationCanRealizeObservationTypes() {
+        // XCTest discovers subclasses this way before any test runs.
+        unsafe free(UnsafeMutableRawPointer(objc_copyClassList(nil)))
+    }
+
     @MainActor
     @Test(arguments: [PortableObservationTracking.Options.didSet, .willSet])
     func mutationObservationStartsWithoutPreparation(
