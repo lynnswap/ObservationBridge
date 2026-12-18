@@ -1,0 +1,4 @@
+self-hosted-runner:
+  labels:
+    - xcode-27
+    - xcode-runnerkit-public

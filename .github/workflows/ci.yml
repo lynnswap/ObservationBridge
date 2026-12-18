@@ -33,7 +33,9 @@ jobs:
             xcode_minimum: '27.0'
             allow_prerelease: 'true'
             allow_unavailable: 'false'
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ github.repository_id == '1163194374' && github.repository_owner_id == '350999201' &&
+          'xcode-runnerkit-public' || matrix.runner }}
     timeout-minutes: 60
     env:
       SWIFT_LANE: ${{ matrix.swift }}
@@ -44,9 +46,12 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
 
       - name: Resolve Xcode
         id: resolve-xcode
+        if: runner.environment == 'github-hosted'
         run: |
           xcode_app="$(ruby <<'RUBY'
           xcode_major = ENV.fetch("XCODE_MAJOR")
@@ -101,13 +106,13 @@ jobs:
           echo "Resolved Xcode: ${xcode_app}"
 
       - name: Show Xcode environment
-        if: steps.resolve-xcode.outputs.found == 'true'
+        if: runner.environment == 'self-hosted' || steps.resolve-xcode.outputs.found == 'true'
         run: |
           xcodebuild -version
           swift --version
           xcodebuild -showsdks
 
       - name: Run Swift package tests
-        if: steps.resolve-xcode.outputs.found == 'true'
+        if: runner.environment == 'self-hosted' || steps.resolve-xcode.outputs.found == 'true'
         run: |
           swift test
