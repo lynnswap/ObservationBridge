@@ -130,9 +130,11 @@ final class ObservationScopeSlot: Sendable {
         }
     }
 
+    // Objective-C class enumeration can initialize metadata even on older systems.
+    // Bind the OS 27 token type only when native observation starts.
     @available(anyAppleOS 27.0, *)
-    private final class NativeObservation: Sendable {
-        let token = Mutex<ObservationTracking.Token?>(nil)
+    private final class NativeObservation<Token: ~Copyable>: Sendable {
+        let token = Mutex<Token?>(nil)
 
         func cancel() { token.withLock { $0 = nil } }
     }
@@ -146,7 +148,7 @@ final class ObservationScopeSlot: Sendable {
         // Swift schedules its initial pass on this actor. Use it to deliver
         // the first pending mutation and collect the next set of dependencies
         // in one pass. Later changes stay entirely in native observation.
-        let native = NativeObservation()
+        let native = NativeObservation<ObservationTracking.Token>()
         native.token.withLock { token in
             token = withContinuousObservation(options: options.native) { [self] event in
                 isolation.assertIsolated()
